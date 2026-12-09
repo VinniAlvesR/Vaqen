@@ -4,6 +4,8 @@
 
 Para promover a versão oficial, siga a [barreira de segurança de produção](security-production-checklist.md#publicação-somente-pelo-ci-com-aprovação). As orientações do Beta abaixo não autorizam publicar diretamente na Vercel.
 
+A branch `official/v1` recebe o código para revisão, mas o `vercel.json` não permite deploy automático nessa branch. A publicação oficial é feita a partir de `main`, após separar o Beta e validar os ambientes protegidos.
+
 No Beta, o Vaqen será lançado sem cobrança Stripe ativa e sem Sentry obrigatório. Esses dois pontos ficam para a preparação da versão oficial.
 
 O Beta precisa obrigatoriamente de:

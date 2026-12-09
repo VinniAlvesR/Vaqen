@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "official/v1": false
+    }
+  },
   "buildCommand": "pnpm security:preflight && pnpm build",
   "crons": [
     {
