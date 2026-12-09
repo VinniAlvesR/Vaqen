@@ -1,7 +1,8 @@
 {
   "git": {
     "deploymentEnabled": {
-      "official/v1": false
+      "official/v1": false,
+      "official/v2": false
     }
   },
   "buildCommand": "pnpm security:preflight && pnpm build",
