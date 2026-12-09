@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { prisma } from "@/lib/prisma"
 import { apiError, unauthorized } from "@/lib/api"
-import { assertCanCreate, recordPlanCreation } from "@/lib/plans"
 import { getUserIdFromRequest } from "@/services/auth"
 import { logActivity } from "@/services/activity"
+import { enforceRateLimit } from "@/lib/rate-limit"
 
 const optionalDate = z.string().optional().nullable().transform((value) => value ? new Date(`${value}T12:00:00.000Z`) : null)
 
@@ -50,17 +50,17 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
+  const limited = await enforceRateLimit(request, "write", userId)
+  if (limited) return limited
   try {
     const input = projectInput.parse(await request.json())
     const project = await prisma.$transaction(async (tx) => {
-      const subscription = await tx.subscription.findUnique({ where: { userId } })
-      await assertCanCreate(userId, "project", tx, subscription)
       if (input.clientId) {
         const owner = await tx.client.count({ where: { id: input.clientId, userId, deletedAt: null } })
         if (!owner) throw new InvalidRelationError("INVALID_CLIENT", "Cliente inválido")
       }
-      const created = await tx.project.create({ data: { ...input, userId } })
-      await recordPlanCreation(userId, "project", tx, subscription)
+      const last = await tx.project.aggregate({ where: { userId, clientId: input.clientId ?? null }, _max: { position: true } })
+      const created = await tx.project.create({ data: { ...input, userId, position: (last._max.position ?? 0) + 1000 } })
       return created
     })
     await logActivity(userId, "project", project.id, "created", `Projeto ${project.name} criado`)
@@ -85,7 +85,9 @@ export async function PUT(request: NextRequest) {
   const current = await prisma.project.findFirst({ where: { id: body.id, userId, deletedAt: null } })
   if (!current) return NextResponse.json({ error: { code: "NOT_FOUND", message: "Projeto não encontrado" } }, { status: 404 })
   try {
-    const project = await prisma.project.update({ where: { id: current.id }, data: input.data })
+    const moved = current.clientId !== input.data.clientId
+    const last = moved ? await prisma.project.aggregate({ where: { userId, clientId: input.data.clientId ?? null }, _max: { position: true } }) : null
+    const project = await prisma.project.update({ where: { id: current.id }, data: { ...input.data, ...(last ? { position: (last._max.position ?? 0) + 1000 } : {}) } })
     await logActivity(userId, "project", project.id, "updated", `Projeto ${project.name} atualizado`)
     if (current.status !== project.status) await logActivity(userId, "project", project.id, "status_updated", `Status alterado para ${project.status}`)
     if (current.dueDate?.getTime() !== project.dueDate?.getTime()) await logActivity(userId, "project", project.id, "deadline_updated", "Prazo do projeto alterado")

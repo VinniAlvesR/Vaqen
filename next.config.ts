@@ -35,6 +35,12 @@ const contentSecurityPolicy = [
   ...(isProduction ? ["upgrade-insecure-requests"] : []),
 ].join("; ")
 
+const reportOnlyPolicy = contentSecurityPolicy
+  .replace(/script-src [^;]*/, "script-src 'self' https://vercel.live")
+  .replace("img-src 'self' data: blob: https:", "img-src 'self' data: blob: https://lh3.googleusercontent.com https://*.blob.vercel-storage.com")
+  .replace(" https://*.neon.tech wss://*.neon.tech", "")
+const previewCspEnabled = isProduction && process.env.VERCEL_ENV !== "production" && process.env.VAQEN_CSP_REPORT_ONLY === "true"
+
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
@@ -43,14 +49,24 @@ const securityHeaders = [
   { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
   { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
   { key: "Content-Security-Policy", value: contentSecurityPolicy },
+  ...(previewCspEnabled ? [{ key: "Content-Security-Policy-Report-Only", value: reportOnlyPolicy }] : []),
   ...(isProduction
     ? [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" }]
     : []),
 ]
 
 const nextConfig: NextConfig = {
+  turbopack: {
+    root: __dirname,
+  },
+  outputFileTracingIncludes: {
+    "/api/reports": ["./node_modules/@fontsource/noto-sans/files/*.woff"],
+  },
   async headers() {
-    return [{ source: "/(.*)", headers: securityHeaders }]
+    return [
+      { source: "/(.*)", headers: securityHeaders },
+      { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "private, no-store" }] },
+    ]
   },
 }
 
@@ -59,6 +75,7 @@ export default withSentryConfig(nextConfig, {
   project: process.env.SENTRY_PROJECT,
   authToken: process.env.SENTRY_AUTH_TOKEN,
   silent: !process.env.SENTRY_AUTH_TOKEN,
+  telemetry: false,
   widenClientFileUpload: true,
   sourcemaps: { deleteSourcemapsAfterUpload: true },
 })

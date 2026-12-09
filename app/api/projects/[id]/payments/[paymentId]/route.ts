@@ -5,6 +5,7 @@ import { apiError, unauthorized } from "@/lib/api"
 import { parseDateInput, financeDelegatesAvailable, migrationRequired, proFeatureRequired, requireFinanceAccess } from "@/lib/finance"
 import { getUserIdFromRequest } from "@/services/auth"
 import { logActivity } from "@/services/activity"
+import { enforceRateLimit } from "@/lib/rate-limit"
 
 const statusValues = ["PENDING", "PAID", "OVERDUE", "CANCELED"] as const
 const methodValues = ["PIX", "CARD", "TRANSFER", "CASH", "OTHER"] as const
@@ -22,6 +23,8 @@ const patchSchema = z.object({
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string; paymentId: string }> }) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
+  const limited = await enforceRateLimit(request, "write", userId)
+  if (limited) return limited
   if (!await requireFinanceAccess(userId)) return proFeatureRequired()
   if (!financeDelegatesAvailable()) return migrationRequired()
 
@@ -54,6 +57,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string; paymentId: string }> }) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
+  const limited = await enforceRateLimit(request, "write", userId)
+  if (limited) return limited
   if (!await requireFinanceAccess(userId)) return proFeatureRequired()
   if (!financeDelegatesAvailable()) return migrationRequired()
 

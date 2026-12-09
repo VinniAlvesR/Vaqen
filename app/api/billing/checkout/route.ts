@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma"
 import { getStripe } from "@/lib/stripe"
 import { unauthorized } from "@/lib/api"
 import { hasProAccess } from "@/lib/plans"
+import { openBillingPortal } from "@/lib/billing-portal"
 import { enforceRateLimit } from "@/lib/rate-limit"
 
 const STRIPE_MIN_TRIAL_SECONDS = 48 * 60 * 60
@@ -36,11 +37,7 @@ export async function POST(request: NextRequest) {
   let customerId = subscription.stripeCustomerId
 
   if (customerId && subscription.stripeSubscriptionId && (hasProAccess(subscription) || MANAGEABLE_STATUSES.has(subscription.status))) {
-    const portal = await stripe.billingPortal.sessions.create({
-      customer: customerId,
-      return_url: `${env.BETTER_AUTH_URL}/settings`,
-    })
-    return NextResponse.json({ url: portal.url })
+    return openBillingPortal(customerId, `${env.BETTER_AUTH_URL}/settings?tab=billing`)
   }
 
   if (!customerId) {
@@ -65,7 +62,7 @@ export async function POST(request: NextRequest) {
     customer: customerId,
     line_items: [{ price: env.STRIPE_PRO_PRICE_ID, quantity: 1 }],
     success_url: `${env.BETTER_AUTH_URL}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${env.BETTER_AUTH_URL}/pricing?billing=canceled`,
+    cancel_url: `${env.BETTER_AUTH_URL}/settings?tab=billing&billing=canceled`,
     allow_promotion_codes: true,
     billing_address_collection: "auto",
     payment_method_collection: "always",

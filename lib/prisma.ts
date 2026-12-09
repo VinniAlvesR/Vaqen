@@ -18,8 +18,30 @@ function isStaleClient(client: PrismaClient | undefined) {
     projectTemplate?: unknown
     recurringTask?: unknown
     notification?: unknown
+    organization?: unknown
+    organizationProjectMember?: unknown
+    organizationInviteLink?: unknown
+    _runtimeDataModel?: {
+      models?: Record<string, { fields?: Array<{ name?: string }> }>
+    }
   }
-  return !maybeClient.checklistTemplate || !maybeClient.projectTemplate || !maybeClient.recurringTask || !maybeClient.notification
+  const modelHasField = (model: string, field: string) =>
+    maybeClient._runtimeDataModel?.models?.[model]?.fields?.some((item) => item.name === field) === true
+
+  return (
+    !maybeClient.checklistTemplate ||
+    !maybeClient.projectTemplate ||
+    !maybeClient.recurringTask ||
+    !maybeClient.notification ||
+    !maybeClient.organization ||
+    !maybeClient.organizationProjectMember ||
+    !maybeClient.organizationInviteLink ||
+    !modelHasField("User", "activeCompanyId") ||
+    !modelHasField("Client", "position") ||
+    !modelHasField("Project", "position") ||
+    !modelHasField("Task", "position") ||
+    !modelHasField("WorkspaceView", "isDefault")
+  )
 }
 
 export const prisma = isStaleClient(globalForPrisma.prisma) ? createPrismaClient() : globalForPrisma.prisma!

@@ -1,9 +1,39 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '30 12 * * 1'
+  workflow_dispatch:
+    inputs:
+      staging_deployment:
+        description: Deployment Vercel de homologação (dpl_...)
+        type: string
+        required: true
+      production_deployment:
+        description: Candidato de produção STAGED, sem domínio (dpl_...)
+        type: string
+        required: true
+      evidence_issue:
+        description: Número da issue de evidências do candidato
+        type: string
+        required: true
+
+env:
+  RELEASE_STAGING_ID: ${{ inputs.staging_deployment }}
+  RELEASE_PRODUCTION_ID: ${{ inputs.production_deployment }}
+  RELEASE_EVIDENCE_ISSUE: ${{ inputs.evidence_issue }}
+  RELEASE_STAGING_PROJECT: ${{ vars.RELEASE_STAGING_PROJECT }}
+  RELEASE_PRODUCTION_PROJECT: ${{ vars.RELEASE_PRODUCTION_PROJECT }}
+  RELEASE_STAGING_HOST: ${{ vars.RELEASE_STAGING_HOST }}
+  RELEASE_PRODUCTION_HOST: ${{ vars.RELEASE_PRODUCTION_HOST }}
+  RELEASE_STAGING_VERCEL_TEAM: ${{ vars.RELEASE_STAGING_VERCEL_TEAM }}
+  RELEASE_PRODUCTION_VERCEL_TEAM: ${{ vars.RELEASE_PRODUCTION_VERCEL_TEAM }}
 
 jobs:
   validate:
@@ -21,6 +51,9 @@ jobs:
       UPSTASH_REDIS_REST_TOKEN: ci-token
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 10.13.1
@@ -30,18 +63,35 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:generate
-      - run: pnpm security:secrets
+      - run: node scripts/check-secrets.mjs --history
+      - name: Bloquear avisos altos e críticos em produção e desenvolvimento
+        run: pnpm audit --audit-level high
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test:coverage
       - run: pnpm build
 
-  e2e:
-    if: ${{ vars.E2E_BASE_URL != '' }}
+  security-staging:
+    name: Segurança em homologação
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     needs: validate
+    permissions:
+      contents: read
+      issues: read
     runs-on: ubuntu-latest
+    environment: security-staging
+    concurrency: security-staging
+    outputs:
+      evidence: ${{ steps.seal.outputs.evidence }}
+    env:
+      SECURITY_STAGING_DB_HOST: ${{ vars.SECURITY_STAGING_DB_HOST }}
+      SECURITY_STAGING_HOST: ${{ vars.SECURITY_STAGING_HOST }}
+      PLAYWRIGHT_BASE_URL: ${{ vars.E2E_BASE_URL }}
+      BETTER_AUTH_URL: ${{ vars.E2E_BASE_URL }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 10.13.1
@@ -49,37 +99,75 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e
+      - name: Conferir identidade do candidato e domínio isolado
         env:
-          PLAYWRIGHT_BASE_URL: ${{ vars.E2E_BASE_URL }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERCEL_TOKEN: ${{ secrets.STAGING_VERCEL_READ_TOKEN }}
+        run: node scripts/security-release.mjs staging
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Validar banco dedicado e isolamento
+        env:
+          DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.TEST_DIRECT_URL }}
+          BETTER_AUTH_SECRET: ${{ secrets.TEST_BETTER_AUTH_SECRET }}
           E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
           E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
-          E2E_SIGNUP_INVITE: ${{ secrets.E2E_SIGNUP_INVITE }}
-          E2E_SIGNUP_EMAIL: ${{ secrets.E2E_SIGNUP_EMAIL }}
-          E2E_DATABASE_URL: ${{ secrets.E2E_DATABASE_URL }}
+          RUN_INTEGRATION_TESTS: "true"
+          RUN_COMPANY_INTEGRATION_TESTS: "true"
+        run: |
+          node scripts/validate-security-staging.mjs --probe-role
+          pnpm db:generate
+          pnpm db:deploy
+          node scripts/validate-security-staging.mjs --probe-role
+          pnpm test:integration --reporter=json --outputFile="$RUNNER_TEMP/security-integration.json"
+          node scripts/assert-security-results.mjs integration "$RUNNER_TEMP/security-integration.json"
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Validar acesso e revogação de sessão
+        env:
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
+        run: |
+          pnpm exec playwright test tests/e2e/auth-security.spec.ts --project=chromium-desktop --workers=1 --retries=0 --reporter=json > "$RUNNER_TEMP/security-desktop.json"
+          node scripts/assert-security-results.mjs playwright "$RUNNER_TEMP/security-desktop.json"
+      - name: Validar autenticação no mobile com conta separada
+        env:
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_MOBILE_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_MOBILE_PASSWORD }}
+        run: |
+          test -n "$E2E_TEST_EMAIL" && test -n "$E2E_TEST_PASSWORD" || { echo "Configure a conta fictícia do mobile."; exit 1; }
+          pnpm exec playwright test tests/e2e/auth-security.spec.ts --project=chromium-mobile --workers=1 --retries=0 --reporter=json > "$RUNNER_TEMP/security-mobile.json"
+          node scripts/assert-security-results.mjs playwright "$RUNNER_TEMP/security-mobile.json"
+      - name: Vincular testes e evidências à aprovação
+        id: seal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERCEL_TOKEN: ${{ secrets.STAGING_VERCEL_READ_TOKEN }}
+        run: node scripts/security-release.mjs seal
 
-  integration:
-    if: ${{ vars.NEON_TEST_ENABLED == 'true' }}
-    needs: validate
+  security-production:
+    name: Promover revisão aprovada
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    needs: [validate, security-staging]
+    permissions:
+      actions: read
+      contents: read
+      issues: read
     runs-on: ubuntu-latest
-    env:
-      DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
-      DIRECT_URL: ${{ secrets.TEST_DIRECT_URL }}
-      BETTER_AUTH_SECRET: integration-secret-with-at-least-32-characters
-      BETTER_AUTH_URL: http://localhost:3000
-      RUN_INTEGRATION_TESTS: "true"
+    timeout-minutes: 10
+    environment: security-production
+    concurrency:
+      group: vaqen-release-production
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
         with:
-          version: 10.13.1
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm db:generate
-      - run: pnpm db:deploy
-      - run: pnpm test:integration
+      - name: Verificar aprovação, promover e checar o domínio público
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERCEL_TOKEN: ${{ secrets.PRODUCTION_VERCEL_PROMOTION_TOKEN }}
+          VERIFIED_EVIDENCE: ${{ needs.security-staging.outputs.evidence }}
+        run: node scripts/security-release.mjs promote

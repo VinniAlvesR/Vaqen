@@ -27,7 +27,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
   const taskId = (await params).id
-  const { itemId, completed, text } = await request.json()
+  const { itemId, completed, text, orderedIds } = await request.json()
+  if (Array.isArray(orderedIds)) {
+    if (!await ownedTask(taskId, userId) || orderedIds.length > 200 || orderedIds.some((id) => typeof id !== "string")) return NextResponse.json({ error: "Ordem inválida" }, { status: 400 })
+    const owned = await prisma.checklistItem.count({ where: { taskId, id: { in: orderedIds } } })
+    if (owned !== orderedIds.length) return NextResponse.json({ error: "Item não encontrado" }, { status: 404 })
+    await prisma.$transaction(orderedIds.map((id, index) => prisma.checklistItem.update({ where: { id }, data: { position: (index + 1) * 1000 } })))
+    return NextResponse.json({ success: true })
+  }
   if (typeof itemId !== "string" || !await ownedTask(taskId, userId)) return NextResponse.json({ error: "Item não encontrado" }, { status: 404 })
   const item = await prisma.checklistItem.findFirst({ where: { id: itemId, taskId } })
   if (!item) return NextResponse.json({ error: "Item não encontrado" }, { status: 404 })

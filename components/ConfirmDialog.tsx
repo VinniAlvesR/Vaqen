@@ -8,6 +8,7 @@ type ConfirmOptions = {
   confirmLabel?: string
   cancelLabel?: string
   variant?: "danger" | "primary"
+  confirmationText?: string
 }
 
 type ConfirmContextValue = (options: ConfirmOptions) => Promise<boolean>
@@ -16,9 +17,11 @@ const ConfirmContext = createContext<ConfirmContextValue | null>(null)
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [options, setOptions] = useState<ConfirmOptions | null>(null)
+  const [confirmation, setConfirmation] = useState("")
   const resolverRef = useRef<((value: boolean) => void) | null>(null)
 
   function confirm(nextOptions: ConfirmOptions) {
+    setConfirmation("")
     setOptions(nextOptions)
     return new Promise<boolean>((resolve) => {
       resolverRef.current = resolve
@@ -29,6 +32,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     resolverRef.current?.(result)
     resolverRef.current = null
     setOptions(null)
+    setConfirmation("")
   }
 
   const isDanger = options?.variant === "danger"
@@ -37,9 +41,9 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     <ConfirmContext.Provider value={confirm}>
       {children}
       {options ? (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 px-4 py-6" role="dialog" aria-modal="true" aria-label={options.title}>
-          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-950">
-            <div className={`mb-4 flex h-12 w-12 items-center justify-center rounded-2xl ${isDanger ? "bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-200" : "bg-indigo-100 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200"}`}>
+        <div className="vq-mobile-confirm fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 px-4 py-6 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label={options.title}>
+          <div className="vq-surface w-full max-w-md p-6 shadow-[var(--shadow-md)]">
+            <div className={`mb-4 flex h-10 w-10 items-center justify-center rounded-xl ${isDanger ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300" : "bg-[var(--brand-soft)] text-[var(--brand)]"}`}>
               {isDanger ? (
                 <svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M12 9v4" />
@@ -53,20 +57,32 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 </svg>
               )}
             </div>
-            <h2 className="text-xl font-black text-slate-950 dark:text-white">{options.title}</h2>
-            {options.description ? <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">{options.description}</p> : null}
+            <h2 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">{options.title}</h2>
+            {options.description ? <p className="vq-muted mt-2 text-sm leading-6">{options.description}</p> : null}
+            {options.confirmationText ? (
+              <label className="mt-4 block text-sm font-medium text-[var(--foreground)]">
+                Digite <strong>{options.confirmationText}</strong> para confirmar
+                <input
+                  value={confirmation}
+                  onChange={(event) => setConfirmation(event.target.value)}
+                  autoComplete="off"
+                  className="mt-2 w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 outline-none focus:border-[var(--brand)]"
+                />
+              </label>
+            ) : null}
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button
                 type="button"
                 onClick={() => close(false)}
-                className="rounded-full border border-slate-300 px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-900"
+                className="vq-btn-secondary"
               >
                 {options.cancelLabel ?? "Cancelar"}
               </button>
               <button
                 type="button"
                 onClick={() => close(true)}
-                className={`rounded-full px-5 py-2.5 text-sm font-bold text-white transition ${isDanger ? "bg-red-600 hover:bg-red-700" : "bg-indigo-600 hover:bg-indigo-700"}`}
+                disabled={Boolean(options.confirmationText) && confirmation !== options.confirmationText}
+                className={isDanger ? "vq-btn-danger" : "vq-btn-primary"}
               >
                 {options.confirmLabel ?? "Confirmar"}
               </button>

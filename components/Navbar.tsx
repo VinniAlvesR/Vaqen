@@ -1,10 +1,19 @@
 "use client"
 
+import { mobileNavigation } from "@/lib/mobile-navigation"
+import CompanySwitcher, { SidebarWorkspaces } from "@/components/CompanySwitcher"
+import MobileHeader from "@/components/MobileHeader"
+import { companySections, companySlugFromPath } from "@/lib/company-navigation"
+import { supportHref, supportReturnHref, type SupportTopic } from "@/lib/support-navigation"
+
 import Link from "next/link"
-import Image from "next/image"
-import { useEffect, useState } from "react"
+import NavigationLink from "@/components/NavigationLink"
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
+import { InstallVaqen } from "@/components/MobilePwa"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/hooks/useAuth"
+import { afterMobilePanelClose, beginMobilePanel, rememberMobilePanelTrigger } from "@/lib/mobile-panel-history"
+import { useMobilePanelGestures } from "@/hooks/useMobilePanelGestures"
 
 const expandedWidth = 280
 const collapsedWidth = 72
@@ -28,45 +37,53 @@ type IconName =
   | "info"
   | "menu"
   | "close"
+  | "work"
 
 const appLinks: Array<{ href: string; label: string; icon: IconName }> = [
-  { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
   { href: "/today", label: "Hoje", icon: "today" },
-  { href: "/clients", label: "Clientes", icon: "clients" },
-  { href: "/projects", label: "Projetos", icon: "projects" },
-  { href: "/tasks", label: "Tarefas", icon: "tasks" },
+  { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
+  { href: "/work", label: "Trabalho", icon: "work" },
   { href: "/reports", label: "Relatórios", icon: "reports" },
   { href: "/finance", label: "Financeiro", icon: "finance" },
   { href: "/trash", label: "Lixeira", icon: "trash" },
 ]
 
-const fullPageRoutes = ["/", "/terms", "/privacy", "/help", "/about", "/pricing", "/billing/success"]
+const fullPageRoutes = ["/", "/terms", "/privacy", "/help", "/about", "/pricing"]
 
-const bottomNavLinks: Array<{ href: string; label: string; icon: IconName }> = [
-  { href: "/today", label: "Hoje", icon: "today" },
-  { href: "/clients", label: "Clientes", icon: "clients" },
-  { href: "/projects", label: "Projetos", icon: "projects" },
-  { href: "/tasks", label: "Tarefas", icon: "tasks" },
-]
+type MobilePanel = "more" | "settings" | "help" | "company" | "finance"
+const mobileTitles: Record<MobilePanel, string> = {
+  more: "Mais", settings: "Configurações", help: "Ajuda", company: "Empresa", finance: "Abrir Financeiro pessoal",
+}
 
-const mobileMenuLinks: Array<{ href: string; label: string; icon: IconName }> = [
-  { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
-  { href: "/finance", label: "Financeiro", icon: "finance" },
-  { href: "/reports", label: "Relatórios", icon: "reports" },
-  { href: "/trash", label: "Lixeira", icon: "trash" },
-  { href: "/settings?tab=general", label: "Configurações", icon: "settings" },
-  { href: "/help", label: "Ajuda", icon: "help" },
-  { href: "/about", label: "Sobre", icon: "info" },
-  { href: "/terms", label: "Termos", icon: "billing" },
-  { href: "/privacy", label: "Privacidade", icon: "user" },
+const supportLinks: Array<{ topic: SupportTopic; label: string; icon: IconName }> = [
+  { topic: "help", label: "Central de ajuda", icon: "help" },
+  { topic: "about", label: "Sobre", icon: "info" },
+  { topic: "terms", label: "Termos de Uso", icon: "billing" },
+  { topic: "privacy", label: "Política de Privacidade", icon: "user" },
 ]
 
 export default function Navbar() {
   const { user, isAuthenticated, loading: authLoading, logout } = useAuth()
   const router = useRouter()
   const pathname = usePathname()
+  const companySlug = companySlugFromPath(pathname)
+  const companyLinks = companySlug ? companySections.map(({ segment, label, icon }) => ({
+    href: `/companies/${companySlug}/${segment}`, label, icon,
+  })) : null
+  const mobileNav = mobileNavigation(pathname)
   const [accountOpen, setAccountOpen] = useState(false)
-  const [mobileOpen, setMobileOpen] = useState(false)
+  const [mobilePanel, setMobilePanel] = useState<MobilePanel | null>(null)
+  const mobileOpen = mobilePanel !== null
+  const touchMenu = mobileOpen && mobilePanel !== "finance"
+  const mobileTitle = useRef<HTMLHeadingElement>(null)
+  const mobileDialog = useRef<HTMLDialogElement>(null)
+  const mobileHistory = useRef<ReturnType<typeof beginMobilePanel> | null>(null)
+  const lastSubmenu = useRef<Exclude<MobilePanel, "more" | "finance">>("settings")
+  const submenuInHistory = useRef(false)
+  const dismissMobileMenu = useCallback(() => {
+    if (mobileHistory.current) mobileHistory.current.close()
+    else setMobilePanel(null)
+  }, [])
   const [avatarImage, setAvatarImage] = useState<string | null | undefined>(undefined)
   const [theme, setTheme] = useState<Theme>(() => {
     if (typeof window === "undefined") return "light"
@@ -76,6 +93,12 @@ export default function Navbar() {
     if (typeof window === "undefined") return false
     return window.localStorage.getItem("vaqen:sidebar-collapsed") === "true"
   })
+
+  useEffect(() => {
+    const syncTheme = () => setTheme(document.documentElement.classList.contains("dark") ? "dark" : "light")
+    window.addEventListener("vaqen:theme-changed", syncTheme)
+    return () => window.removeEventListener("vaqen:theme-changed", syncTheme)
+  }, [])
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -94,10 +117,36 @@ export default function Navbar() {
   }, [theme])
 
   useEffect(() => {
-    if (typeof document === "undefined") return
-    document.body.style.overflow = mobileOpen ? "hidden" : ""
-    return () => { document.body.style.overflow = "" }
-  }, [mobileOpen])
+    if (!mobileOpen) return
+    const dialog = mobileDialog.current
+    const media = window.matchMedia("(max-width: 767px)")
+    if (!media.matches || !dialog) return
+    let live = true
+    let own: ReturnType<typeof beginMobilePanel> | null = null
+    const show = () => {
+      if (!live) return
+      if (touchMenu) own = beginMobilePanel((depth) => {
+        if (live) setMobilePanel(depth === 0 ? null : depth === 1 ? "more" : lastSubmenu.current)
+      })
+      mobileHistory.current = own
+      if (!dialog.open) dialog.showModal()
+      mobileTitle.current?.focus({ preventScroll: true })
+    }
+    if (touchMenu) queueMicrotask(show)
+    else show()
+    const closeOnResize = () => { if (!media.matches) dismissMobileMenu() }
+    media.addEventListener("change", closeOnResize)
+    return () => {
+      live = false
+      mobileHistory.current = null
+      own?.close()
+      media.removeEventListener("change", closeOnResize)
+      if (dialog.open) dialog.close()
+    }
+  }, [dismissMobileMenu, mobileOpen, touchMenu])
+  useMobilePanelGestures(mobileDialog, touchMenu, dismissMobileMenu)
+
+  useEffect(() => { if (mobilePanel) mobileTitle.current?.focus() }, [mobilePanel])
 
 
   useEffect(() => {
@@ -112,8 +161,46 @@ export default function Navbar() {
 
   async function handleLogout() {
     await logout()
-    setMobileOpen(false)
+    setMobilePanel(null)
     router.push("/")
+  }
+
+  function openMobileSubmenu(panel: Exclude<MobilePanel, "more" | "finance">) {
+    lastSubmenu.current = panel
+    submenuInHistory.current = mobileHistory.current?.push() ?? false
+    setMobilePanel(panel)
+  }
+
+  function backMobileMenu() {
+    if (mobilePanel && mobilePanel !== "more" && mobilePanel !== "finance" && !submenuInHistory.current) setMobilePanel("more")
+    else if (mobileHistory.current) mobileHistory.current.back()
+    else setMobilePanel((panel) => panel && panel !== "more" && panel !== "finance" ? "more" : null)
+  }
+
+  function mobileNavigate(event: MouseEvent<HTMLAnchorElement>, href: string) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if (new URL(href, window.location.href).href === window.location.href) { dismissMobileMenu(); return }
+    afterMobilePanelClose(() => router.push(href))
+  }
+
+  function openSupport(event: MouseEvent<HTMLAnchorElement>, topic: SupportTopic, mobile = false) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const { pathname: currentPath, search, hash } = window.location
+    const base = supportHref(topic, companySlug)
+    const readingSupport = currentPath.startsWith(base.slice(0, base.lastIndexOf("/") + 1))
+    const source = readingSupport ? new URLSearchParams(search).get("from") ?? undefined : currentPath + search + hash
+    if (mobile) {
+      if (currentPath === base) { event.preventDefault(); dismissMobileMenu() }
+      else mobileNavigate(event, supportHref(topic, companySlug, supportReturnHref(source, companySlug)))
+      return
+    }
+    event.preventDefault()
+    if (currentPath !== base) {
+      router.push(supportHref(topic, companySlug, supportReturnHref(source, companySlug)))
+    }
+    setAccountOpen(false)
+    setMobilePanel(null)
   }
 
   if (fullPageRoutes.includes(pathname) || pathname.startsWith("/auth")) return null
@@ -125,107 +212,86 @@ export default function Navbar() {
 
   return (
     <>
-      <header className="fixed inset-x-0 top-0 z-50 flex h-16 items-center border-b border-slate-200 bg-white/95 px-4 shadow-sm backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-950/95">
-        <Link href="/today" className="flex min-w-0 items-center gap-3">
-          <Image src="/vaqen-icon.svg" alt="" width={34} height={34} className="rounded-xl" priority />
-          <div className="min-w-0">
-            <p className="truncate text-sm font-black tracking-tight text-slate-950 dark:text-white">Vaqen</p>
-            <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">Central de gestão</p>
-          </div>
-        </Link>
-      </header>
+      <MobileHeader>
+        <Link href={companySlug ? `/companies/${companySlug}/overview` : "/today"} className="vq-mobile-wordmark">Vaqen</Link>
+        <div className="ml-auto min-w-0 max-w-64 flex-1"><CompanySwitcher userId={user?.id} /></div>
+      </MobileHeader>
 
-      {mobileOpen ? (
-        <div className="fixed inset-0 z-[80] md:hidden" role="dialog" aria-modal="true" aria-label="Menu do Vaqen">
-          <button className="absolute inset-0 bg-slate-950/55" aria-label="Fechar menu" onClick={() => setMobileOpen(false)} />
-          <aside className="absolute inset-x-0 bottom-0 max-h-[86dvh] overflow-y-auto rounded-t-[2rem] border border-slate-200 bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-slate-950">
-            <div className="mx-auto mb-4 h-1.5 w-12 rounded-full bg-slate-300 dark:bg-slate-700" />
-            <div className="flex items-center justify-between gap-3">
-              <Link href="/today" onClick={() => setMobileOpen(false)} className="flex min-w-0 items-center gap-3">
-                <Image src="/vaqen-icon.svg" alt="" width={42} height={42} className="rounded-2xl" priority />
-                <div className="min-w-0">
-                  <p className="truncate text-base font-black text-slate-950 dark:text-white">Vaqen</p>
-                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">Menu principal</p>
-                </div>
+      {mobilePanel && (
+        <dialog ref={mobileDialog} className={`vq-mobile-menu md:hidden ${mobilePanel === "finance" ? "vq-mobile-finance-confirm" : ""}`} aria-labelledby="mobile-menu-title"
+          data-vq-touch-panel={touchMenu || undefined}
+          onCancel={(event) => {
+            if (!touchMenu) return
+            event.preventDefault()
+            backMobileMenu()
+          }} onClose={() => { if (!touchMenu) setMobilePanel(null) }}>
+          {touchMenu && <div className="vq-mobile-panel-handle" data-vq-panel-drag aria-hidden="true" />}
+          <header className="vq-mobile-menu-heading" data-vq-panel-drag={touchMenu || undefined}>
+            {mobilePanel !== "more" && mobilePanel !== "finance" && <button type="button" className="vq-mobile-icon-button" aria-label="Voltar para Mais" onClick={backMobileMenu}><ChevronIcon direction="left" /></button>}
+            <h2 ref={mobileTitle} tabIndex={-1} id="mobile-menu-title" className="min-w-0 flex-1 text-lg font-semibold">{mobileTitles[mobilePanel]}</h2>
+            <button type="button" className="vq-mobile-icon-button" aria-label="Fechar menu" onClick={dismissMobileMenu}><Icon name="close" /></button>
+          </header>
+          <div className="vq-mobile-menu-body">
+            {mobilePanel === "more" && <>
+              <Link href="/settings?tab=account" onClick={(event) => mobileNavigate(event, "/settings?tab=account")} className="vq-mobile-menu-row vq-mobile-profile-row">
+                <Avatar name={user?.name ?? "Usuário"} image={userImage} />
+                <span className="min-w-0 flex-1"><span className="block">Perfil</span><span className="vq-muted block truncate text-xs">{user?.name ?? "Conta Vaqen"}</span></span>
+                <span aria-hidden="true"><ChevronIcon direction="right" /></span>
               </Link>
-              <button
-                type="button"
-                onClick={() => setMobileOpen(false)}
-                className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                aria-label="Fechar menu"
-              >
-                <Icon name="close" />
-              </button>
-            </div>
-
-            <div className="mt-4 flex items-center gap-3 rounded-3xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900">
-              <Avatar name={user?.name ?? "Usuário"} image={userImage} />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-bold text-slate-950 dark:text-white">{user?.name ?? "Usuário"}</p>
-                <p className="truncate text-xs text-slate-500 dark:text-slate-400">{user?.email ?? "Conta Vaqen"}</p>
+              <MobileSheetLink href="/reports" icon="reports" active={false} onNavigate={mobileNavigate}>Relatórios</MobileSheetLink>
+              <MobileMenuButton icon="settings" onClick={() => openMobileSubmenu("settings")}>Configurações</MobileMenuButton>
+              {mobileNav.company && <MobileMenuButton icon="projects" onClick={() => openMobileSubmenu("company")}>Empresa</MobileMenuButton>}
+              <MobileMenuButton icon="help" onClick={() => openMobileSubmenu("help")}>Ajuda</MobileMenuButton>
+              <MobileSheetLink href="/trash" icon="trash" active={false} onNavigate={mobileNavigate}>Lixeira</MobileSheetLink>
+            </>}
+            {mobilePanel === "settings" && <>
+              <MobileSheetLink href="/settings" icon="settings" active={false} onNavigate={mobileNavigate}>Configurações da conta</MobileSheetLink>
+              <MobileSheetLink href="/settings?tab=general" icon="theme" active={false} onNavigate={mobileNavigate}>Aparência e tema</MobileSheetLink>
+              <MobileSheetLink href="/settings?tab=billing" icon="billing" active={false} onNavigate={mobileNavigate}>Plano e cobrança</MobileSheetLink>
+              <InstallVaqen />
+              <button type="button" onClick={() => afterMobilePanelClose(() => { void handleLogout() })} className="vq-mobile-menu-row text-[var(--danger)]"><Icon name="logout" /> Sair</button>
+            </>}
+            {mobilePanel === "company" && mobileNav.company && <>
+              <MobileSheetLink href={`${mobileNav.company}/team`} icon="user" active={false} onNavigate={mobileNavigate}>Equipe</MobileSheetLink>
+              <MobileSheetLink href={`${mobileNav.company}/settings`} icon="settings" active={false} onNavigate={mobileNavigate}>Configurações da empresa</MobileSheetLink>
+            </>}
+            {mobilePanel === "help" && supportLinks.map(({ topic, label, icon }) => {
+              const href = supportHref(topic, companySlug)
+              return <MobileSheetLink key={topic} href={href} icon={icon} active={pathname === href} onNavigate={(event) => openSupport(event, topic, true)}>{label}</MobileSheetLink>
+            })}
+            {mobilePanel === "finance" && <>
+              <p className="vq-muted text-sm">O Financeiro pertence ao seu espaço pessoal. Ao continuar, você sairá da visão da empresa.</p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button type="button" className="vq-btn-secondary" onClick={() => setMobilePanel(null)}>Cancelar</button>
+                <Link href="/finance" className="vq-btn-primary" onClick={() => setMobilePanel(null)}>Abrir Financeiro pessoal</Link>
               </div>
-            </div>
+            </>}
+          </div>
+        </dialog>
+      )}
 
-            <nav className="mt-4 grid grid-cols-2 gap-2">
-              {mobileMenuLinks.map((link) => (
-                <MobileSheetLink key={link.href} href={link.href} icon={link.icon} active={isActive(pathname, link.href.split("?")[0])} onNavigate={() => setMobileOpen(false)}>
-                  {link.label}
-                </MobileSheetLink>
-              ))}
-            </nav>
-
-            <div className="mt-4 grid gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}
-                className="flex w-full items-center justify-between rounded-2xl bg-slate-100 px-4 py-3 text-sm font-semibold text-slate-800 transition hover:bg-slate-200 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
-              >
-                <span className="flex items-center gap-3"><Icon name="theme" /> Tema</span>
-                <span className={`flex h-6 w-11 items-center rounded-full p-1 transition ${theme === "dark" ? "bg-indigo-600" : "bg-slate-300"}`}>
-                  <span className={`h-4 w-4 rounded-full bg-white transition ${theme === "dark" ? "translate-x-5" : ""}`} />
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="flex w-full items-center justify-center gap-3 rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700 transition hover:bg-red-100 hover:text-red-800 dark:bg-red-950/40 dark:text-red-200 dark:hover:bg-red-950/70 dark:hover:text-white"
-              >
-                <Icon name="logout" />
-                Sair
-              </button>
-            </div>
-          </aside>
-        </div>
-      ) : null}
-
-      <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white/95 px-2 pb-[calc(0.55rem+env(safe-area-inset-bottom))] pt-2 shadow-[0_-12px_30px_rgba(15,23,42,0.10)] backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-950/95">
-        <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
-          {bottomNavLinks.map((link) => (
-            <MobileBottomItem key={link.href} href={link.href} icon={link.icon} active={isActive(pathname, link.href)}>
+      <nav aria-label="Navegação principal" className="vq-mobile-bottom md:hidden">
+        <div className="vq-mobile-bottom-grid mx-auto grid max-w-md grid-cols-5">
+          {mobileNav.tabs.map((link) => (
+            <MobileBottomItem key={link.icon} href={link.href} icon={link.icon}
+              active={(!mobilePanel || mobilePanel === "finance") && mobileNav.current === link.icon}
+              action={link.icon === "finance" && mobileNav.company ? () => setMobilePanel("finance") : undefined}>
               {link.label}
             </MobileBottomItem>
           ))}
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-bold transition ${mobileOpen ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900"}`}
-            aria-label="Abrir menu"
-          >
-            <span className={`flex h-7 w-7 items-center justify-center rounded-xl ${mobileOpen ? "bg-white/15" : "bg-slate-100 dark:bg-slate-900"}`}><Icon name="menu" /></span>
-            <span className="truncate">Menu</span>
-          </button>
+          <MobileBottomItem icon="menu" active={mobilePanel ? mobilePanel !== "finance" : mobileNav.current === "more"}
+            label="Abrir mais opções" expanded={mobileOpen && mobilePanel !== "finance"} action={(event) => { rememberMobilePanelTrigger(event.currentTarget); setMobilePanel("more") }}>Mais</MobileBottomItem>
         </div>
       </nav>
 
-      <aside className="vaqen-desktop-sidebar fixed inset-y-0 left-0 z-50 hidden max-h-dvh border-r border-slate-200 bg-white/95 shadow-sm backdrop-blur transition-[width] duration-200 md:block md:w-[var(--sidebar-width,280px)]">
+      <aside className="vaqen-desktop-sidebar fixed inset-y-0 left-0 z-50 hidden max-h-dvh border-r border-[var(--border)] bg-[var(--surface)] transition-[width] duration-200 md:block md:w-[var(--sidebar-width,280px)]">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
           {!collapsed ? (
-            <header className="flex shrink-0 items-center justify-between gap-3 px-4 py-4">
-              <Link href="/today" className="flex min-w-0 items-center gap-3">
-                <Image src="/vaqen-icon.svg" alt="" width={40} height={40} className="rounded-xl" priority />
+            <header className="flex shrink-0 items-center justify-between gap-3 px-4 py-3">
+              <Link href="/today" className="min-w-0">
                 <div className="min-w-0">
-                  <p className="whitespace-nowrap text-lg font-bold tracking-tight text-slate-950">Vaqen</p>
-                  <p className="hidden truncate text-xs text-slate-500 md:mt-1 md:block">Central de gestão</p>
+                  <p className="whitespace-nowrap text-base font-semibold tracking-tight text-[var(--foreground)]">Vaqen</p>
+                  <p className="vq-muted hidden truncate text-xs md:mt-0.5 md:block">Gestão de trabalho</p>
                 </div>
               </Link>
               <SidebarButton label="Fechar sidebar" onClick={() => setCollapsed(true)} collapsed={false} icon={<ChevronIcon direction="left" />} />
@@ -237,7 +303,8 @@ export default function Navbar() {
               <SidebarButton label="Abrir sidebar" onClick={() => setCollapsed(false)} collapsed icon={<ChevronIcon direction="right" />} />
             ) : null}
 
-            {appLinks.map((link) => (
+            <SidebarWorkspaces collapsed={collapsed} onExpand={() => setCollapsed(false)} userId={user?.id} />
+            {(companyLinks ?? appLinks).map((link) => (
               <SidebarLink key={link.href} href={link.href} icon={link.icon} active={isActive(pathname, link.href)} collapsed={collapsed}>
                 {link.label}
               </SidebarLink>
@@ -254,6 +321,8 @@ export default function Navbar() {
                 onToggleTheme={() => setTheme((current) => current === "dark" ? "light" : "dark")}
                 onLogout={handleLogout}
                 onNavigate={() => setAccountOpen(false)}
+                companySlug={companySlug}
+                onSupport={openSupport}
               />
             ) : null}
 
@@ -279,55 +348,50 @@ export default function Navbar() {
   )
 }
 
-function MobileBottomItem({ href, icon, active, children }: {
-  href: string
+function MobileBottomItem({ href, icon, active, action, label, expanded, children }: {
+  href?: string
   icon: IconName
   active: boolean
+  action?: (event: MouseEvent<HTMLButtonElement>) => void
+  label?: string
+  expanded?: boolean
   children: React.ReactNode
 }) {
-  return (
-    <Link
-      href={href}
-      className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-bold transition ${
-        active
-          ? "bg-indigo-600 text-white shadow-sm"
-          : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900"
-      }`}
-    >
-      <span className={`flex h-7 w-7 items-center justify-center rounded-xl ${active ? "bg-white/15 text-white" : "bg-slate-100 text-slate-500 dark:bg-slate-900 dark:text-slate-300"}`}>
-        <Icon name={icon} />
-      </span>
-      <span className="truncate">{children}</span>
-    </Link>
-  )
+  const content = <>
+    <span className="vq-mobile-tab-icon" aria-hidden="true"><Icon name={icon} /></span>
+    <span>{children}</span>
+  </>
+  const className = "vq-mobile-tab"
+  if (action) return <button type="button" onClick={action} className={className} aria-label={label}
+    aria-expanded={expanded} aria-haspopup="dialog" aria-current={active ? "page" : undefined}>{content}</button>
+  return <NavigationLink href={href ?? "/today"} className={className} aria-current={active ? "page" : undefined}>{content}</NavigationLink>
 }
 
 function MobileSheetLink({ href, icon, active, onNavigate, children }: {
   href: string
   icon: IconName
   active: boolean
-  onNavigate?: () => void
+  onNavigate?: (event: MouseEvent<HTMLAnchorElement>, href: string) => void
   children: React.ReactNode
 }) {
   return (
-    <Link
-      href={href}
-      onClick={onNavigate}
-      className={`flex min-h-20 flex-col justify-between rounded-3xl border p-3 text-sm font-bold transition ${
-        active
-          ? "border-indigo-500 bg-indigo-600 text-white shadow-sm"
-          : "border-slate-200 bg-slate-50 text-slate-800 hover:bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
-      }`}
-    >
-      <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${active ? "bg-white/15 text-white" : "bg-white text-slate-500 dark:bg-slate-950 dark:text-slate-300"}`}>
-        <Icon name={icon} />
-      </span>
-      <span className="truncate">{children}</span>
-    </Link>
+    <NavigationLink href={href} onClick={(event) => onNavigate?.(event, href)} aria-current={active ? "page" : undefined} className="vq-mobile-menu-row">
+      <Icon name={icon} />
+      <span className="min-w-0">{children}</span>
+      <span className="ml-auto" aria-hidden="true"><ChevronIcon direction="right" /></span>
+    </NavigationLink>
   )
 }
 
-function AccountCard({ name, email, image, theme, onToggleTheme, onLogout, onNavigate }: {
+function MobileMenuButton({ icon, onClick, children }: { icon: IconName; onClick: () => void; children: React.ReactNode }) {
+  return <button type="button" className="vq-mobile-menu-row" onClick={onClick}>
+    <Icon name={icon} />
+    <span className="flex-1">{children}</span>
+    <span aria-hidden="true"><ChevronIcon direction="right" /></span>
+  </button>
+}
+
+function AccountCard({ name, email, image, theme, onToggleTheme, onLogout, onNavigate, companySlug, onSupport }: {
   name: string
   email: string
   image?: string | null
@@ -335,26 +399,28 @@ function AccountCard({ name, email, image, theme, onToggleTheme, onLogout, onNav
   onToggleTheme: () => void
   onLogout: () => void
   onNavigate: () => void
+  companySlug?: string
+  onSupport: (event: MouseEvent<HTMLAnchorElement>, topic: SupportTopic) => void
 }) {
   return (
-    <div className="fixed bottom-20 left-3 z-[70] w-64 overflow-visible rounded-3xl border border-slate-200 bg-white p-2 shadow-2xl">
-      <div className="flex items-center gap-3 rounded-2xl bg-slate-50 p-3">
+    <div className="fixed bottom-20 left-3 z-[70] w-64 overflow-visible rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface-raised)] p-2 shadow-[var(--shadow-md)]">
+      <div className="flex items-center gap-3 rounded-[var(--radius-md)] bg-[var(--surface-subtle)] p-3">
         <Avatar name={name} image={image} />
         <div className="min-w-0">
-          <p className="truncate text-sm font-bold text-slate-950">{name}</p>
-          <p className="truncate text-xs text-slate-500">{email || "Conta Vaqen"}</p>
+          <p className="truncate text-sm font-semibold text-[var(--foreground)]">{name}</p>
+          <p className="vq-muted truncate text-xs">{email || "Conta Vaqen"}</p>
         </div>
       </div>
 
-      <div className="mt-2 space-y-1 border-t border-slate-100 pt-2">
+      <div className="mt-2 space-y-1 border-t border-[var(--border)] pt-2">
         <AccountLink href="/settings?tab=account" icon="user" onClick={onNavigate}>Perfil</AccountLink>
         <AccountLink href="/settings?tab=general" icon="settings" onClick={onNavigate}>Configurações</AccountLink>
         <AccountLink href="/settings?tab=billing" icon="billing" onClick={onNavigate}>Plano e cobrança</AccountLink>
-        <HelpSubmenu onNavigate={onNavigate} />
+        <HelpSubmenu companySlug={companySlug} onSupport={onSupport} />
         <button
           type="button"
           onClick={onToggleTheme}
-          className="flex w-full items-center justify-between gap-3 rounded-2xl px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+          className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-strong)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)]"
         >
           <span className="flex items-center gap-3">
             <Icon name="theme" />
@@ -366,11 +432,11 @@ function AccountCard({ name, email, image, theme, onToggleTheme, onLogout, onNav
         </button>
       </div>
 
-      <div className="mt-2 border-t border-slate-100 pt-2">
+      <div className="mt-2 border-t border-[var(--border)] pt-2">
         <button
           type="button"
           onClick={onLogout}
-          className="flex w-full items-center gap-3 rounded-2xl px-3 py-2 text-sm font-semibold text-red-700 transition hover:bg-red-100 hover:text-red-800 dark:text-red-300 dark:hover:bg-red-950/50 dark:hover:text-red-100"
+          className="vq-btn-danger w-full justify-start"
         >
           <Icon name="logout" />
           Sair
@@ -381,12 +447,15 @@ function AccountCard({ name, email, image, theme, onToggleTheme, onLogout, onNav
 }
 
 
-function HelpSubmenu({ onNavigate }: { onNavigate: () => void }) {
+function HelpSubmenu({ companySlug, onSupport }: {
+  companySlug?: string
+  onSupport: (event: MouseEvent<HTMLAnchorElement>, topic: SupportTopic) => void
+}) {
   return (
     <div className="group/help relative">
       <button
         type="button"
-        className="flex w-full items-center justify-between gap-3 rounded-2xl px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
+        className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-strong)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)]"
       >
         <span className="flex items-center gap-3">
           <Icon name="help" />
@@ -398,11 +467,12 @@ function HelpSubmenu({ onNavigate }: { onNavigate: () => void }) {
       </button>
 
       <div className="invisible absolute bottom-0 left-full z-[90] ml-2 w-56 translate-x-1 opacity-0 transition group-hover/help:visible group-hover/help:translate-x-0 group-hover/help:opacity-100 group-focus-within/help:visible group-focus-within/help:translate-x-0 group-focus-within/help:opacity-100">
-        <div className="rounded-3xl border border-slate-200 bg-white p-2 shadow-2xl">
-          <AccountLink href="/help" icon="help" onClick={onNavigate}>Central de ajuda</AccountLink>
-          <AccountLink href="/about" icon="info" onClick={onNavigate}>Sobre</AccountLink>
-          <AccountLink href="/terms" icon="billing" onClick={onNavigate}>Termos de Uso</AccountLink>
-          <AccountLink href="/privacy" icon="user" onClick={onNavigate}>Política de Privacidade</AccountLink>
+        <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-raised)] p-2 shadow-[var(--shadow-md)]">
+          {supportLinks.map(({ topic, icon, label }) => (
+            <AccountLink key={topic} href={supportHref(topic, companySlug)} icon={icon} onClick={(event) => onSupport(event, topic)}>
+              {label}
+            </AccountLink>
+          ))}
         </div>
       </div>
     </div>
@@ -411,11 +481,11 @@ function HelpSubmenu({ onNavigate }: { onNavigate: () => void }) {
 function AccountLink({ href, icon, onClick, children }: {
   href: string
   icon: IconName
-  onClick: () => void
+  onClick: (event: MouseEvent<HTMLAnchorElement>) => void
   children: React.ReactNode
 }) {
   return (
-    <Link href={href} onClick={onClick} className="flex items-center gap-3 rounded-2xl px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100">
+    <Link href={href} onClick={onClick} className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-[var(--muted-strong)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)]">
       <Icon name={icon} />
       {children}
     </Link>
@@ -433,11 +503,11 @@ function SidebarButton({ label, icon, collapsed, onClick }: {
       type="button"
       onClick={onClick}
       title={label}
-      className={`flex min-w-0 shrink-0 items-center gap-3 rounded-2xl text-sm font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 md:shrink ${
+      className={`flex min-w-0 shrink-0 items-center gap-3 rounded-[var(--radius-sm)] text-sm font-medium text-[var(--muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)] md:shrink ${
         collapsed ? "px-4 py-3 md:justify-center md:px-0" : "h-10 w-10 justify-center p-0"
       }`}
     >
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-500">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--muted)]">
         {icon}
       </span>
     </button>
@@ -452,22 +522,23 @@ function SidebarLink({ href, icon, active, collapsed, children }: {
   children: React.ReactNode
 }) {
   return (
-    <Link
+    <NavigationLink
       href={href}
+      aria-current={active ? "page" : undefined}
       title={collapsed ? String(children) : undefined}
-      className={`flex min-w-0 shrink-0 items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition md:shrink ${
+      className={`flex min-w-0 shrink-0 items-center gap-3 rounded-[var(--radius-sm)] px-3 py-2.5 text-sm font-medium transition md:shrink ${
         collapsed ? "md:justify-center md:px-0" : ""
       } ${
         active
-          ? "bg-indigo-600 text-white shadow-sm"
-          : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
+          ? "bg-[var(--brand-soft)] text-[var(--brand)]"
+          : "text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)]"
       }`}
     >
-      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${active ? "bg-white/15 text-white" : "bg-slate-100 text-slate-500"}`}>
+      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${active ? "bg-[var(--surface)] text-[var(--brand)]" : "text-[var(--muted)]"}`}>
         <Icon name={icon} />
       </span>
       <span className={`truncate ${collapsed ? "md:hidden" : ""}`}>{children}</span>
-    </Link>
+    </NavigationLink>
   )
 }
 
@@ -504,6 +575,8 @@ function Icon({ name }: { name: IconName }) {
       return <svg {...common}><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /><path d="M8 13h8" /><path d="M8 16h5" /></svg>
     case "tasks":
       return <svg {...common}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>
+    case "work":
+      return <svg {...common}><rect x="3" y="5" width="18" height="15" rx="2" /><path d="M8 5V3h8v2M3 11h18M10 11v2h4v-2" /></svg>
     case "reports":
       return <svg {...common}><path d="M4 19V5" /><path d="M4 19h16" /><path d="M8 16v-5" /><path d="M12 16V8" /><path d="M16 16v-3" /></svg>
     case "finance":

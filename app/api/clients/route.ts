@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { prisma } from "@/lib/prisma"
 import { apiError, unauthorized } from "@/lib/api"
-import { assertCanCreate, recordPlanCreation } from "@/lib/plans"
 import { getUserIdFromRequest } from "@/services/auth"
 import { logActivity } from "@/services/activity"
+import { enforceRateLimit } from "@/lib/rate-limit"
 
 const clientInput = z.object({
   name: z.string().trim().min(1).max(160),
@@ -48,13 +48,13 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
+  const limited = await enforceRateLimit(request, "write", userId)
+  if (limited) return limited
   try {
     const input = clientInput.parse(await request.json())
     const client = await prisma.$transaction(async (tx) => {
-      const subscription = await tx.subscription.findUnique({ where: { userId } })
-      await assertCanCreate(userId, "client", tx, subscription)
-      const created = await tx.client.create({ data: { ...input, userId } })
-      await recordPlanCreation(userId, "client", tx, subscription)
+      const last = await tx.client.aggregate({ where: { userId }, _max: { position: true } })
+      const created = await tx.client.create({ data: { ...input, userId, position: (last._max.position ?? 0) + 1000 } })
       return created
     })
     await logActivity(userId, "client", client.id, "created", `Cliente ${client.name} criado`)

@@ -1,4 +1,5 @@
 {
+  "buildCommand": "pnpm security:preflight && pnpm build",
   "crons": [
     {
       "path": "/api/notifications/cron",
@@ -7,6 +8,10 @@
     {
       "path": "/api/trash/cron",
       "schedule": "30 9 * * *"
+    },
+    {
+      "path": "/api/finance/recurrences/cron",
+      "schedule": "0 8 1 * *"
     }
   ]
 }

@@ -1,38 +1,37 @@
 "use client"
 
-import { useConfirm } from "@/components/ConfirmDialog"
-import { useEffect, useState, type ChangeEvent } from "react"
-import { useRouter } from "next/navigation"
+import Link from "next/link"
+import { Fragment, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react"
+import { track } from "@vercel/analytics"
+import { COMPANY_PRO_FEATURE, PUBLIC_PRODUCT } from "@/lib/public-product"
+import { useRouter, useSearchParams } from "next/navigation"
 import { authClient } from "@/lib/auth-client"
 import { useAuth } from "@/hooks/useAuth"
 import { usePublicConfig } from "@/hooks/usePublicConfig"
+import { useReadLane } from "@/hooks/useReadLane"
+import PageHeader from "@/components/PageHeader"
+import LoadingState from "@/components/LoadingState"
+import AccountEmailSettings from "@/components/AccountEmailSettings"
+import { MobileDisclosure, useMobileViewport } from "@/components/MobileSheet"
+import type { SessionDevice } from "@/types/account-security"
+import { defaultPreferences, landingPages, type LandingPage, type WeekStart } from "@/lib/account-settings"
+import { deviceNotificationKey } from "@/lib/device-notifications"
 
-type ResourceKey = "client" | "project" | "task"
-type ResourceMap = Record<ResourceKey, number>
 type BillingStatus = {
   proAccess: boolean
   subscription: { status: string; trialEndsAt: string; currentPeriodEnd?: string | null; cancelAtPeriodEnd: boolean; hasStripeCustomer: boolean } | null
-  storageUsage: ResourceMap
-  storageLimits: ResourceMap
-  dailyUsage: ResourceMap
-  dailyLimits: ResourceMap
-  periodKey: string
-  usage?: { clients: number; projects: number; tasks: number }
-  limits?: ResourceMap
 }
-type DeviceSession = { id: string; token: string; userAgent?: string | null; ipAddress?: string | null; createdAt: Date | string }
 type SettingsTab = "general" | "account" | "security" | "notifications" | "billing" | "data"
 
 const stripePaymentLinkUrl = process.env.NEXT_PUBLIC_STRIPE_PAYMENT_LINK_URL
-const notificationKey = "vaqen:device-notifications"
 
 const settingsTabs: Array<{ id: SettingsTab; label: string; description: string }> = [
   { id: "general", label: "Geral", description: "Preferências do app" },
   { id: "account", label: "Conta", description: "Perfil e identidade" },
   { id: "security", label: "Segurança", description: "Senha e sessões" },
   { id: "notifications", label: "Notificações", description: "Alertas do dispositivo" },
-  { id: "billing", label: "Plano", description: "Assinatura e limites" },
-  { id: "data", label: "Dados", description: "Exportação e exclusão" },
+  { id: "billing", label: "Plano", description: "Assinatura e recursos Pro" },
+  { id: "data", label: "Privacidade e dados", description: "Exportação e exclusão" },
 ]
 
 function buildStripePaymentLink(baseUrl: string, user: { id: string; email: string }) {
@@ -47,56 +46,177 @@ function buildStripePaymentLink(baseUrl: string, user: { id: string; email: stri
 }
 
 export default function SettingsPage() {
-  const confirmAction = useConfirm()
+  return <Suspense fallback={<LoadingState message="Carregando configurações..." />}><SettingsContent /></Suspense>
+}
+
+function SettingsContent() {
+  const auth = useAuth()
+  return <SettingsAccount key={auth.user?.id ?? "anonymous"} auth={auth} />
+}
+
+function SettingsAccount({ auth }: { auth: ReturnType<typeof useAuth> }) {
+  const deleteDialog = useRef<HTMLDialogElement>(null)
+  const [confirmation, setConfirmation] = useState("")
+  const [deleteError, setDeleteError] = useState("")
+  const [deleting, setDeleting] = useState(false)
+  const [deleteReauth, setDeleteReauth] = useState(false)
+  const searchParams = useSearchParams()
+  const tab = searchParams.get("tab")
+  const billingReturn = searchParams.get("billing")
+  const activeTab = isSettingsTab(tab) ? tab : "general"
   const router = useRouter()
-  const { user, loading, checkAuth } = useAuth()
+  const { user, loading, checkAuth } = auth
   const { googleAuthEnabled, billingEnabled, pushNotificationsEnabled, vapidPublicKey } = usePublicConfig()
   const [name, setName] = useState<string | null>(null)
+  const [companyName, setCompanyName] = useState("")
+  const [savedCompany, setSavedCompany] = useState<string | null>(null)
   const [currentPassword, setCurrentPassword] = useState("")
   const [newPassword, setNewPassword] = useState("")
   const [billing, setBilling] = useState<BillingStatus | null>(null)
-  const [sessions, setSessions] = useState<DeviceSession[]>([])
+  const [sessions, setSessions] = useState<SessionDevice[]>([])
   const [timezone, setTimezone] = useState("America/Sao_Paulo")
+  const [savedTimezone, setSavedTimezone] = useState<string | null>(null)
+  const [landingPage, setLandingPage] = useState<LandingPage>("today")
+  const [weekStart, setWeekStart] = useState<WeekStart>("sunday")
+  const [savedNavigation, setSavedNavigation] = useState<{ landingPage: LandingPage; weekStart: WeekStart }>({ landingPage: "today", weekStart: "sunday" })
+  const [savingPreferences, setSavingPreferences] = useState(false)
+  const [preferencesMessage, setPreferencesMessage] = useState("")
   const [deviceNotifications, setDeviceNotifications] = useState(false)
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">("unsupported")
-  const [message, setMessage] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general")
+  const [feedback, setFeedbackBySection] = useState<Record<string, string>>({})
+  const [revoking, setRevoking] = useState<string | null>(null)
+  const [sessionsLoaded, setSessionsLoaded] = useState(false)
+  const [billingFailed, setBillingFailed] = useState(false)
+  const [theme, setTheme] = useState<"dark" | "light">("light")
+  function setFeedback(section: string, value: string) {
+    setFeedbackBySection((previous) => ({ ...previous, [section]: value }))
+  }
+  const [pending, setPending] = useState<Record<string, boolean>>({})
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null)
   const [avatarBusy, setAvatarBusy] = useState(false)
 
+  const billingRead = useReadLane(activeTab)
+  const loadBilling = useCallback(() => {
+    const signal = billingRead.start()
+    fetch("/api/billing/status", { cache: "no-store", signal }).then((response) => {
+      if (!response.ok) throw new Error()
+      return response.json()
+    }).then((data) => { if (!signal.aborted) { setBilling(data); setBillingFailed(false) } })
+      .catch(() => { if (!signal.aborted) setBillingFailed(true) })
+  }, [billingRead])
+  const offerSeen = useRef(false)
   useEffect(() => {
-    if (typeof window === "undefined") return
-    const tab = new URLSearchParams(window.location.search).get("tab")
-    if (isSettingsTab(tab)) setActiveTab(tab)
+    if (activeTab === "billing" && billing && !billing.proAccess && billingEnabled && !offerSeen.current) {
+      offerSeen.current = true
+      track("settings_pro_offer_view")
+    }
+  }, [activeTab, billing, billingEnabled])
+  useEffect(() => {
+    if (activeTab === "billing" && user?.id) loadBilling()
+  }, [activeTab, loadBilling, user?.id])
+  useEffect(() => {
+    if (activeTab !== "general" || !user?.id || savedTimezone !== null) return
+    const controller = new AbortController()
+    fetch("/api/account/preferences", { signal: controller.signal, cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error()
+      const data = await response.json()
+      if (controller.signal.aborted) return
+      const zone = data.timezone ?? "America/Sao_Paulo"
+      const start = data.weekStart === "monday" ? "monday" : "sunday"
+      const landing = landingPages.find((page) => data.landingPage === page) ?? defaultPreferences.landingPage
+      setTimezone(zone)
+      setSavedTimezone(zone)
+      setLandingPage(landing)
+      setWeekStart(start)
+      setSavedNavigation({ landingPage: landing, weekStart: start })
+    }).catch(() => { if (!controller.signal.aborted) setPreferencesMessage("Não foi possível carregar as preferências.") })
+    return () => controller.abort()
+  }, [activeTab, savedTimezone, user?.id])
+  useEffect(() => {
+    const syncTheme = () => setTheme(document.documentElement.classList.contains("dark") ? "dark" : "light")
+    const observer = new MutationObserver(syncTheme)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] })
+    queueMicrotask(syncTheme)
+    return () => observer.disconnect()
   }, [])
 
+  const notificationUserId = user?.id
   useEffect(() => {
-    fetch("/api/billing/status").then((response) => response.ok ? response.json() : null).then(setBilling)
-    fetch("/api/account/preferences").then((response) => response.ok ? response.json() : null).then((data) => data?.timezone && setTimezone(data.timezone))
-    authClient.listSessions().then((result) => setSessions((result.data ?? []) as DeviceSession[]))
-    if (typeof window !== "undefined" && "Notification" in window) {
+    if (activeTab !== "notifications") return
+    const controller = new AbortController()
+    const { signal } = controller
+    void Promise.resolve().then(async () => {
+      if (signal.aborted || !notificationUserId || !("Notification" in window)) return
       setNotificationPermission(Notification.permission)
-      setDeviceNotifications(window.localStorage.getItem(notificationKey) === "true")
+      const key = deviceNotificationKey(notificationUserId)
+      let enabled = false
       if ("serviceWorker" in navigator && "PushManager" in window) {
-        navigator.serviceWorker.getRegistration("/sw.js")
-          .then((registration) => registration?.pushManager.getSubscription())
-          .then((subscription) => {
-            const enabled = Boolean(subscription)
-            setDeviceNotifications(enabled)
-            window.localStorage.setItem(notificationKey, String(enabled))
+        const registration = await navigator.serviceWorker.getRegistration("/sw.js")
+        const subscription = await registration?.pushManager.getSubscription()
+        if (signal.aborted) return
+        if (subscription) {
+          const response = await fetch("/api/notifications/subscription", {
+            method: "POST", signal, headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "status", endpoint: subscription.endpoint }),
           })
-          .catch(() => null)
+          enabled = response.ok ? (await response.json()).active === true : localStorage.getItem(key) === "true"
+        }
       }
-    }
-  }, [])
+      if (!signal.aborted) {
+        setDeviceNotifications(enabled)
+        localStorage.setItem(key, String(enabled))
+      }
+    }).catch(() => { if (!signal.aborted) setDeviceNotifications(false) })
+    return () => controller.abort()
+  }, [activeTab, notificationUserId])
+
+  useEffect(() => {
+    if (activeTab !== "security" || !user?.id) return
+    const controller = new AbortController()
+    fetch("/api/account/sessions", { cache: "no-store", signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error()
+      const result: { sessions: SessionDevice[] } = await response.json()
+      if (!controller.signal.aborted) setSessions(result.sessions)
+    }).catch(() => {
+      if (!controller.signal.aborted) setFeedbackBySection((previous) => ({ ...previous, security: "Não foi possível carregar as sessões." }))
+    }).finally(() => { if (!controller.signal.aborted) setSessionsLoaded(true) })
+    return () => controller.abort()
+  }, [activeTab, user?.id])
+
+  useEffect(() => {
+    if (activeTab !== "account" || !user?.id || savedCompany !== null) return
+    const controller = new AbortController()
+    fetch("/api/account/profile", { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error()
+        const data = await response.json()
+        if (controller.signal.aborted) return
+        setSavedCompany(data.companyName ?? "")
+        setCompanyName(data.companyName ?? "")
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFeedbackBySection((previous) => ({ ...previous, account: "Não foi possível carregar o perfil. Atualize a página para tentar novamente." }))
+      })
+    return () => controller.abort()
+  }, [activeTab, user?.id, savedCompany])
 
   async function updateProfile() {
-    setBusy(true)
-    const result = await authClient.updateUser({ name: name ?? user?.name ?? "" })
-    setMessage(result.error ? result.error.message || "Erro ao atualizar perfil" : "Perfil atualizado.")
-    if (!result.error) await checkAuth()
-    setBusy(false)
+    if (pending.account || savedCompany === null) return
+    setPending((previous) => ({ ...previous, account: true }))
+    try {
+      const normalizedCompany = companyName.trim()
+      const result = await authClient.updateUser({ name: (name ?? user?.name ?? "").trim(), companyName: normalizedCompany || null })
+      if (result.error) throw new Error(result.error.message || "Não foi possível atualizar o perfil.")
+      setSavedCompany(normalizedCompany)
+      setCompanyName(normalizedCompany)
+      setName(null)
+      setFeedback("account", "Perfil atualizado.")
+      await checkAuth()
+    } catch (error) {
+      setFeedback("account", error instanceof Error ? error.message : "Não foi possível atualizar o perfil.")
+    } finally {
+      setPending((previous) => ({ ...previous, account: false }))
+    }
   }
 
   async function uploadAvatar(event: ChangeEvent<HTMLInputElement>) {
@@ -105,17 +225,17 @@ export default function SettingsPage() {
     if (!file) return
 
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      setMessage("Use uma imagem JPG, PNG ou WebP de até 5 MB.")
+      setFeedback("avatar", "Use uma imagem JPG, PNG ou WebP de até 5 MB.")
       return
     }
 
     if (file.size > 5 * 1024 * 1024) {
-      setMessage("A imagem original deve ter no máximo 5 MB.")
+      setFeedback("avatar", "A imagem original deve ter no máximo 5 MB.")
       return
     }
 
     setAvatarBusy(true)
-    setMessage("Otimizando foto...")
+    setFeedback("avatar", "Otimizando foto...")
 
     try {
       const optimizedFile = await optimizeAvatarFile(file)
@@ -126,11 +246,11 @@ export default function SettingsPage() {
       if (!response.ok || !data.image) throw new Error(data.error?.message || "Não foi possível enviar a foto.")
       setAvatarPreview(data.image)
       window.dispatchEvent(new CustomEvent("vaqen:avatar-updated", { detail: { image: data.image } }))
-      setMessage("Foto de perfil atualizada.")
+      setFeedback("avatar", "Foto de perfil atualizada.")
       await checkAuth()
     } catch (cause) {
       setAvatarPreview((user as { image?: string | null } | null)?.image ?? null)
-      setMessage(cause instanceof Error ? cause.message : "Não foi possível enviar a foto.")
+      setFeedback("avatar", cause instanceof Error ? cause.message : "Não foi possível enviar a foto.")
     } finally {
       setAvatarBusy(false)
     }
@@ -138,17 +258,17 @@ export default function SettingsPage() {
 
   async function removeAvatar() {
     setAvatarBusy(true)
-    setMessage("")
+    setFeedback("avatar", "")
     try {
       const response = await fetch("/api/account/avatar", { method: "DELETE" })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error?.message || "Não foi possível remover a foto.")
       setAvatarPreview(null)
       window.dispatchEvent(new CustomEvent("vaqen:avatar-updated", { detail: { image: null } }))
-      setMessage("Foto de perfil removida.")
+      setFeedback("avatar", "Foto de perfil removida.")
       await checkAuth()
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Não foi possível remover a foto.")
+      setFeedback("avatar", cause instanceof Error ? cause.message : "Não foi possível remover a foto.")
     } finally {
       setAvatarBusy(false)
     }
@@ -204,19 +324,25 @@ export default function SettingsPage() {
   }
 
   async function changePassword() {
-    setBusy(true)
-    const result = await authClient.changePassword({ currentPassword, newPassword, revokeOtherSessions: true })
-    setMessage(result.error ? result.error.message || "Erro ao alterar senha" : "Senha alterada e outras sessões encerradas.")
-    if (!result.error) {
+    setPending((previous) => ({ ...previous, security: true }))
+    try {
+      const result = await authClient.changePassword({ currentPassword, newPassword, revokeOtherSessions: true })
+      if (result.error) throw new Error(result.error.message || "Não foi possível alterar a senha.")
       setCurrentPassword("")
       setNewPassword("")
+      setSessions((previous) => previous.filter((session) => session.current))
+      setFeedback("security", "Senha alterada e outras sessões encerradas.")
+    } catch (error) {
+      setFeedback("security", error instanceof Error ? error.message : "Não foi possível alterar a senha.")
+    } finally {
+      setPending((previous) => ({ ...previous, security: false }))
     }
-    setBusy(false)
   }
 
   async function openBilling(endpoint: "checkout" | "portal") {
-    setBusy(true)
-    setMessage("")
+    if (endpoint === "checkout") track("settings_pro_checkout_click")
+    setPending((previous) => ({ ...previous, billing: true }))
+    setFeedback("billing", "")
 
     try {
       const response = await fetch(`/api/billing/${endpoint}`, { method: "POST" })
@@ -232,46 +358,68 @@ export default function SettingsPage() {
         return
       }
 
-      setMessage(data.error?.message || "Cobrança indisponível.")
+      setFeedback("billing", data.error?.message || "Cobrança indisponível.")
     } catch {
       if (endpoint === "checkout" && stripePaymentLinkUrl && user?.id && user.email) {
         window.location.assign(buildStripePaymentLink(stripePaymentLinkUrl, { id: user.id, email: user.email }))
         return
       }
-      setMessage("Cobrança indisponível.")
+      setFeedback("billing", "Cobrança indisponível.")
     } finally {
-      setBusy(false)
+      setPending((previous) => ({ ...previous, billing: false }))
     }
   }
 
-  async function revokeSession(token: string) {
-    await authClient.revokeSession({ token })
-    setSessions((current) => current.filter((session) => session.token !== token))
+  async function revokeSession(id: string) {
+    if (revoking) return
+    setRevoking(id)
+    try {
+      const response = await fetch(`/api/account/sessions?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+      if (!response.ok) throw new Error()
+      setSessions((current) => current.filter((session) => session.id !== id))
+      setFeedback("security", "Sessão encerrada.")
+    } catch {
+      setFeedback("security", "Não foi possível encerrar a sessão.")
+    } finally {
+      setRevoking(null)
+    }
   }
 
   async function savePreferences() {
-    const response = await fetch("/api/account/preferences", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ locale: "pt-BR", timezone }),
-    })
-    setMessage(response.ok ? "Preferências atualizadas." : "Não foi possível atualizar as preferências.")
+    setSavingPreferences(true)
+    try {
+      const response = await fetch("/api/account/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ locale: "pt-BR", timezone, landingPage, weekStart }),
+      })
+      if (!response.ok) throw new Error()
+      setSavedTimezone(timezone)
+      setSavedNavigation({ landingPage, weekStart })
+      setPreferencesMessage("Preferências atualizadas.")
+    } catch {
+      setPreferencesMessage("Não foi possível atualizar as preferências.")
+    } finally {
+      setSavingPreferences(false)
+    }
   }
 
   async function toggleDeviceNotifications(enabled: boolean) {
+    if (!user) return
+    const notificationKey = deviceNotificationKey(user.id)
     if (typeof window === "undefined" || !window.isSecureContext || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
       setNotificationPermission("unsupported")
-      setMessage("Este navegador não suporta notificações Web Push.")
+      setFeedback("notifications", "Este navegador não suporta notificações Web Push.")
       return
     }
 
     if (!pushNotificationsEnabled || !vapidPublicKey) {
-      setMessage("As notificações Web Push ainda não estáo configuradas no servidor.")
+      setFeedback("notifications", "As notificações Web Push ainda não estão configuradas no servidor.")
       return
     }
 
-    setBusy(true)
-    setMessage("")
+    setPending((previous) => ({ ...previous, notifications: true }))
+    setFeedback("notifications", "")
 
     try {
       await navigator.serviceWorker.register("/sw.js")
@@ -291,7 +439,7 @@ export default function SettingsPage() {
         window.localStorage.setItem(notificationKey, "false")
         setDeviceNotifications(false)
         window.dispatchEvent(new Event("vaqen:notification-settings-changed"))
-        setMessage("Notificações no dispositivo desativadas.")
+        setFeedback("notifications", "Notificações no dispositivo desativadas.")
         return
       }
 
@@ -301,75 +449,150 @@ export default function SettingsPage() {
       if (permission !== "granted") {
         window.localStorage.setItem(notificationKey, "false")
         setDeviceNotifications(false)
-        setMessage("Permissão de notificações negada pelo navegador.")
+        setFeedback("notifications", "Permissão de notificações negada pelo navegador.")
         return
       }
 
-      const subscription = current ?? await readyRegistration.pushManager.subscribe({
+      const subscribe = () => readyRegistration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
       })
 
-      const response = await fetch("/api/notifications/subscription", {
+      const register = (subscription: PushSubscription) => fetch("/api/notifications/subscription", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(subscription.toJSON()),
       })
-
-      if (!response.ok) {
-        throw new Error("Não foi possível salvar a inscrição de notificações.")
+      let subscription = current ?? await subscribe()
+      try {
+        let response = await register(subscription)
+        if (response.status === 409 && current && await current.unsubscribe()) {
+          subscription = await subscribe()
+          response = await register(subscription)
+        }
+        if (!response.ok) throw new Error("Não foi possível salvar a inscrição de notificações.")
+      } catch (error) {
+        if (subscription !== current) await subscription.unsubscribe().catch(() => false)
+        throw error
       }
 
       window.localStorage.setItem(notificationKey, "true")
       setDeviceNotifications(true)
       window.dispatchEvent(new Event("vaqen:notification-settings-changed"))
-      new Notification("Notificações ativadas", { body: "O Vaqen pode avisar sobre prazos e alertas importantes.", icon: "/vaqen-icon.svg", badge: "/favicon-32x32.png" })
-      setMessage("Notificações no dispositivo ativadas.")
+      await readyRegistration.showNotification("Notificações ativadas", { body: "O Vaqen pode avisar sobre prazos e alertas importantes.", icon: "/vaqen-brand.png", badge: "/vaqen-favicon.png" }).catch(() => null)
+      setFeedback("notifications", "Notificações no dispositivo ativadas.")
     } catch {
       window.localStorage.setItem(notificationKey, "false")
       setDeviceNotifications(false)
-      setMessage("Não foi possível ativar as notificações neste dispositivo.")
+      setFeedback("notifications", "Não foi possível ativar as notificações neste dispositivo.")
     } finally {
-      setBusy(false)
+      setPending((previous) => ({ ...previous, notifications: false }))
     }
   }
   async function deleteAccount() {
-    if (!(await confirmAction({ title: "Excluir conta definitivamente?", description: "Todos os seus dados serão removidos. Esta ação não pode ser desfeita.", confirmLabel: "Excluir conta", variant: "danger" }))) return
-    const confirmation = window.prompt('Digite exatamente "EXCLUIR MINHA CONTA"')
-    if (!confirmation) return
-    setBusy(true)
-    const response = await fetch("/api/account", {
-      method: "DELETE",
-      headers: { "x-account-delete-confirmation": confirmation },
-    })
-    if (response.ok) router.replace("/")
-    else setMessage((await response.json()).error?.message || "Não foi possível excluir a conta.")
-    setBusy(false)
+    if (deleting || confirmation !== "EXCLUIR MINHA CONTA") return
+    setDeleting(true)
+    setDeleteError("")
+    try {
+      const response = await fetch("/api/account", {
+        method: "DELETE",
+        headers: { "x-account-delete-confirmation": confirmation },
+      })
+      if (response.ok) {
+        router.replace("/")
+        return
+      }
+      const result = await response.json().catch(() => null)
+      if (result?.error?.code === "RECENT_AUTH_REQUIRED") {
+        setConfirmation("")
+        setDeleteReauth(true)
+      }
+      setDeleteError(result?.error?.message || "Não foi possível excluir a conta.")
+    } catch {
+      setDeleteError("Não foi possível excluir a conta. Tente novamente.")
+    } finally {
+      setDeleting(false)
+    }
   }
 
-  if (loading) return <main className="p-5 text-slate-600 sm:p-8">Carregando configurações...</main>
+  async function reauthenticateForDeletion() {
+    setDeleting(true)
+    try {
+      const result = await authClient.signOut()
+      if (result.error) throw new Error()
+      router.replace(`/auth/login?${new URLSearchParams({ callbackURL: "/settings?tab=data" })}`)
+    } catch {
+      setDeleteError("Não foi possível sair. Tente novamente antes de excluir a conta.")
+      setDeleting(false)
+    }
+  }
+
+  if (loading) return <main className="vq-page"><LoadingState message="Carregando configurações..." /></main>
   if (!user) return null
 
   const profileImage = avatarPreview ?? (user as { image?: string | null }).image ?? null
   const profileInitial = user.name.trim().charAt(0).toUpperCase() || "U"
+  const preferencesDirty = timezone !== savedTimezone || landingPage !== savedNavigation.landingPage || weekStart !== savedNavigation.weekStart
+  const profileDirty = (name ?? user.name).trim() !== user.name || companyName.trim() !== savedCompany
 
   const activeSection = (
     <div className="space-y-6">
           {activeTab === "general" && (
-            <Section title="Geral">
-              <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">Ajustes básicos de idioma, região e uso do Vaqen.</p>
-              <label className="block text-sm font-medium">Fuso horário</label>
-              <select value={timezone} onChange={(event) => setTimezone(event.target.value)} className={inputClass}>
+            <>
+            <Section title="Aparência">
+              <p className="mb-4 text-sm text-[var(--muted)]">Escolha o tema neste dispositivo.</p>
+              <label className="block text-sm font-medium">Tema
+                <select value={theme} onChange={(event) => {
+                  const theme = event.target.value === "dark" ? "dark" : "light"
+                  setTheme(theme)
+                  localStorage.setItem("vaqen:theme", theme)
+                  document.documentElement.classList.toggle("dark", theme === "dark")
+                  document.documentElement.style.colorScheme = theme
+                  window.dispatchEvent(new Event("vaqen:theme-changed"))
+                }} className={inputClass}>
+                  <option value="light">Claro</option>
+                  <option value="dark">Escuro</option>
+                </select>
+              </label>
+            </Section>
+            <Section title="Região">
+              <label className="block text-sm font-medium">Fuso horário
+              <select value={timezone} disabled={!savedTimezone || savingPreferences} onChange={(event) => { setTimezone(event.target.value); setPreferencesMessage("") }} className={inputClass}>
                 <option value="America/Sao_Paulo">Brasília</option>
                 <option value="America/Manaus">Manaus</option>
                 <option value="America/Recife">Recife</option>
               </select>
-              <button onClick={savePreferences} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 font-semibold transition hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">Salvar preferências</button>
+              </label>
+              <p className="mt-2 text-sm text-[var(--muted)]">Define quando começa um novo dia no seu plano diário em Hoje.</p>
+              <label className="mt-4 block text-sm font-medium">Início da semana
+                <select value={weekStart} disabled={!savedTimezone || savingPreferences} onChange={(event) => { setWeekStart(event.target.value === "monday" ? "monday" : "sunday"); setPreferencesMessage("") }} className={inputClass}>
+                  <option value="sunday">Domingo</option><option value="monday">Segunda-feira</option>
+                </select>
+              </label>
+              <p className="mt-2 text-sm text-[var(--muted)]">Só muda a ordem dos dias no calendário do Dashboard.</p>
             </Section>
+            <Section title="Navegação">
+              <label className="block text-sm font-medium">Página ao entrar
+                <select value={landingPage} disabled={!savedTimezone || savingPreferences} onChange={(event) => {
+                  setLandingPage(landingPages.find((page) => page === event.target.value) ?? "today")
+                  setPreferencesMessage("")
+                }} className={inputClass}>
+                  <option value="today">Hoje</option><option value="work">Trabalho</option><option value="dashboard">Dashboard</option>
+                </select>
+              </label>
+              <p className="mt-2 text-sm text-[var(--muted)]">Usada após o login quando você não começou por um link direto.</p>
+            </Section>
+            <div className="flex flex-wrap items-center gap-3">
+              <button disabled={!savedTimezone || !preferencesDirty || savingPreferences} onClick={savePreferences} className="vq-btn-primary">{savingPreferences ? "Salvando…" : "Salvar preferências"}</button>
+              {savedTimezone && preferencesDirty && !preferencesMessage && <p className="text-sm text-[var(--muted)]">Alterações não salvas.</p>}
+              {preferencesMessage && <p role="status" className="text-sm">{preferencesMessage}</p>}
+            </div>
+            </>
           )}
 
           {activeTab === "account" && (
-            <Section title="Conta">
+            <>
+            <Section title="Perfil">
               <div className="flex flex-col gap-6 sm:flex-row sm:items-center">
                 <div className={profileImage ? "flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-3xl border border-slate-200 bg-cover bg-center shadow-sm dark:border-slate-800" : "flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-3xl border border-slate-200 bg-indigo-100 text-3xl font-black text-indigo-700 shadow-sm dark:border-slate-800 dark:bg-indigo-950 dark:text-indigo-200"} style={profileImage ? { backgroundImage: `url(${profileImage})` } : undefined}>
                   {profileImage ? <span className="sr-only">Foto de perfil</span> : profileInitial}
@@ -378,22 +601,31 @@ export default function SettingsPage() {
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">Foto de perfil</p>
                   <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Use uma imagem JPG, PNG ou WebP de até 5 MB. A foto será enviada para storage seguro.</p>
                   <div className="mt-4 flex flex-wrap gap-3">
-                    <label className="inline-flex cursor-pointer items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700 aria-disabled:pointer-events-none aria-disabled:opacity-60" aria-disabled={avatarBusy}>
+                    <label className="vq-btn-primary cursor-pointer aria-disabled:pointer-events-none aria-disabled:opacity-60" aria-disabled={avatarBusy}>
                       Enviar foto
                       <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={avatarBusy} onChange={uploadAvatar} />
                     </label>
-                    {profileImage && <button type="button" disabled={avatarBusy} onClick={removeAvatar} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Remover foto</button>}
+                    {profileImage && <button type="button" disabled={avatarBusy} onClick={removeAvatar} className="vq-btn-secondary">Remover foto</button>}
                   </div>
+                  {feedback.avatar && <p role="status" className="mt-2 text-sm">{feedback.avatar}</p>}
                 </div>
               </div>
 
-              <div className="mt-6 border-t border-slate-200 pt-5 dark:border-slate-800">
-                <label className="block text-sm font-medium">Nome</label>
-                <input value={name ?? user.name} onChange={(event) => setName(event.target.value)} className={inputClass} />
-                <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">{user.email}</p>
-                <button disabled={busy} onClick={updateProfile} className="mt-4 rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white disabled:opacity-50 dark:bg-indigo-600">Salvar perfil</button>
-              </div>
+              <form onSubmit={(event) => { event.preventDefault(); void updateProfile() }} className="mt-6 space-y-4 border-t border-[var(--border)] pt-5">
+                <label className="block text-sm font-medium">Nome
+                  <input required value={name ?? user.name} onChange={(event) => setName(event.target.value)} className={inputClass} autoComplete="name" disabled={pending.account} />
+                </label>
+                <label className="block text-sm font-medium">Nome da empresa (opcional)
+                  <input value={companyName} onChange={(event) => setCompanyName(event.target.value)} className={inputClass} autoComplete="organization" maxLength={120} disabled={savedCompany === null || pending.account} />
+                </label>
+                <p className="text-sm text-[var(--muted)]">Fica apenas no seu perfil. Não cria uma organização na área Empresas.</p>
+                <button disabled={savedCompany === null || pending.account || !profileDirty || !(name ?? user.name).trim()} className="vq-btn-primary">{pending.account ? "Salvando…" : "Salvar perfil"}</button>
+              </form>
             </Section>
+            <Section title="Email de acesso">
+              <AccountEmailSettings email={user.email} verified={user.emailVerified} stage={searchParams.get("emailChange")} verificationError={searchParams.has("emailChange") && searchParams.has("error")} />
+            </Section>
+            </>
           )}
 
           {activeTab === "security" && (
@@ -403,19 +635,20 @@ export default function SettingsPage() {
                 <input type="password" minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="Nova senha (mínimo 8)" className={inputClass} />
               </div>
               <div className="mt-4 flex flex-wrap gap-3">
-                <button disabled={busy || !currentPassword || newPassword.length < 8} onClick={changePassword} className="rounded-lg border border-slate-300 px-4 py-2 font-semibold disabled:opacity-50 dark:border-slate-700">Alterar senha</button>
-                {googleAuthEnabled && <button disabled={busy} onClick={() => authClient.linkSocial({ provider: "google", callbackURL: "/settings" })} className="rounded-lg border border-slate-300 px-4 py-2 font-semibold disabled:opacity-50 dark:border-slate-700">Vincular Google</button>}
+                <button disabled={pending.security || !currentPassword || newPassword.length < 8} onClick={changePassword} className="vq-btn-primary">Alterar senha</button>
+                {googleAuthEnabled && <button disabled={pending.security} onClick={() => authClient.linkSocial({ provider: "google", callbackURL: "/settings" })} className="vq-btn-secondary">Vincular Google</button>}
               </div>
 
               <h3 className="mt-8 font-semibold">Sessões ativas</h3>
               <div className="mt-3 space-y-2">
-                {sessions.length === 0 && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">Nenhuma sessão ativa encontrada.</p>}
+                {!sessionsLoaded && <p role="status">Carregando sessões…</p>}
+                {sessionsLoaded && sessions.length === 0 && !feedback.security && <p>Nenhuma sessão ativa encontrada.</p>}
                 {sessions.map((session) => (
                   <div key={session.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 overflow-hidden rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950">
-                    <span className="block min-w-0 truncate pr-2" title={(session.userAgent || "Dispositivo desconhecido") + " · " + (session.ipAddress || "IP não informado")}>
-                      {session.userAgent || "Dispositivo desconhecido"} · {session.ipAddress || "IP não informado"}
+                    <span className="block min-w-0 truncate pr-2" title={session.userAgent || "Dispositivo desconhecido"}>
+                      {session.userAgent || "Dispositivo desconhecido"} · {new Date(session.createdAt).toLocaleString("pt-BR")}
                     </span>
-                    <button type="button" onClick={() => revokeSession(session.token)} className="shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-sm font-semibold text-red-700 transition hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/40">Encerrar</button>
+                    {session.current ? <span className="font-semibold">Sessão atual</span> : <button type="button" disabled={Boolean(revoking)} onClick={() => revokeSession(session.id)} className="vq-btn-danger shrink-0">{revoking === session.id ? "Encerrando…" : "Encerrar"}</button>}
                   </div>
                 ))}
               </div>
@@ -430,10 +663,12 @@ export default function SettingsPage() {
                   <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">Receba avisos do navegador quando tarefas, projetos ou pagamentos exigirem atenção. Com Web Push ativo, os alertas podem chegar mesmo sem o Vaqen aberto, conforme permissões do navegador e do sistema.</p>
                   <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Status do navegador: {notificationPermission === "granted" ? "permitido" : notificationPermission === "denied" ? "bloqueado" : notificationPermission === "default" ? "pendente" : "não suportado"}</p>
                 </div>
-                <button type="button" disabled={busy} onClick={() => toggleDeviceNotifications(!deviceNotifications)} className={deviceNotifications ? "inline-flex min-w-28 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-5 py-3 text-center text-sm font-bold leading-none text-white transition hover:bg-emerald-700 disabled:opacity-60" : "inline-flex min-w-28 shrink-0 items-center justify-center rounded-full border border-slate-300 bg-white px-5 py-3 text-center text-sm font-bold leading-none text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"}>
+                <button type="button" disabled={pending.notifications} onClick={() => toggleDeviceNotifications(!deviceNotifications)} className={deviceNotifications ? "inline-flex min-w-28 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-5 py-3 text-center text-sm font-bold leading-none text-white transition hover:bg-emerald-700 disabled:opacity-60" : "inline-flex min-w-28 shrink-0 items-center justify-center rounded-full border border-slate-300 bg-white px-5 py-3 text-center text-sm font-bold leading-none text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"}>
                   {deviceNotifications ? "Desativar" : "Ativar"}
                 </button>
               </div>
+              <p className="mt-2 text-sm">Alertas neste dispositivo {deviceNotifications ? "ativados" : "desativados"}.</p>
+              {notificationPermission === "denied" && <p className="mt-2 text-sm">Abra as permissões do site ao lado do endereço no navegador e permita as notificações do Vaqen.</p>}
               <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                 <p className="font-semibold text-slate-900 dark:text-white">Alertas enviados</p>
                 <ul className="mt-2 space-y-1">
@@ -447,92 +682,147 @@ export default function SettingsPage() {
           )}
 
           {activeTab === "billing" && (
-            <Section title="Plano e cobrança">
-              <p className="font-semibold">{billing?.proAccess ? "Pro" : "Gratuito"}</p>
+            <Section title="Plano e cobrança" className="vq-settings-billing">
+              {["confirmed", "pending", "error", "canceled"].includes(billingReturn ?? "") && (
+                <div role="status" className="vq-settings-billing-notice vq-surface-subtle mb-4 p-4 text-sm text-[var(--foreground)]">
+                  {billingReturn === "canceled" ? "Checkout cancelado. Nenhuma alteração no seu plano foi solicitada."
+                    : billingReturn === "error" ? "Não foi possível confirmar este pagamento. Confira se você entrou na conta usada para assinar."
+                    : billing?.proAccess ? "Seu plano Pro está ativo."
+                    : "Confirmação pendente. Se você acabou de assinar, aguarde alguns instantes e verifique novamente."}
+                  {!billing?.proAccess && !billingFailed && billingReturn !== "canceled" && (
+                    <button type="button" onClick={loadBilling} className="vq-btn-secondary mt-3 flex">Verificar novamente</button>
+                  )}
+                </div>
+              )}
+              <p className="font-semibold">{billing ? (billing.proAccess ? "Pro" : "Gratuito") : billingFailed ? "Não foi possível carregar o plano." : "Carregando plano…"}</p>
+              {billing?.subscription && <p className="vq-settings-billing-status mt-2 text-sm">{({ ACTIVE: "Assinatura ativa", TRIALING: "Período de teste", PAST_DUE: "Pagamento pendente", CANCELED: "Assinatura cancelada", UNPAID: "Pagamento não concluído", INCOMPLETE: "Assinatura incompleta", INCOMPLETE_EXPIRED: "Assinatura expirada", PAUSED: "Assinatura pausada" } as Record<string, string>)[billing.subscription.status] ?? "Status indisponível"}</p>}
+              {!billing && billingFailed && <button type="button" onClick={loadBilling} className="vq-btn-secondary mt-3">Tentar novamente</button>}
               {billing?.proAccess ? (
-                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Seu trial ou assinatura Pro está ativa. Durante esse período, clientes, projetos e tarefas não têm limite.</p>
+                <div className="vq-settings-billing-pro mt-5 space-y-3">
+                  <h3 className="text-xl font-semibold">Aproveite seu Pro</h3>
+                  <MobileDisclosure title="Recursos do Pro">
+                    <p className="text-sm text-[var(--muted)]">Abra o Quadro em Trabalho, acompanhe seus recebimentos ou prepare um relatório de entrega.</p>
+                    <p className="text-sm text-[var(--muted)]">{COMPANY_PRO_FEATURE}</p>
+                  </MobileDisclosure>
+                  <div className="vq-settings-billing-shortcuts flex flex-wrap gap-2">
+                    <Link className="vq-btn-secondary" href="/work">Trabalho</Link>
+                    <Link className="vq-btn-secondary" href="/reports">Relatórios</Link>
+                    <Link className="vq-btn-secondary" href="/finance">Financeiro</Link>
+                    <Link className="vq-btn-secondary" href="/companies">Empresas</Link>
+                  </div>
+                </div>
               ) : billing ? (
                 <>
-                  <div className="mt-3 grid gap-3 text-sm text-slate-600 dark:text-slate-300 sm:grid-cols-2">
-                    <UsageBox title="Estoque do plano" usage={billing.storageUsage} limits={billing.storageLimits} />
-                    <UsageBox title="Criações hoje" usage={billing.dailyUsage} limits={billing.dailyLimits} />
+                  <div className="vq-settings-billing-offer mt-5 space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4 sm:p-5">
+                    <MobileDisclosure title="Ver benefícios do Pro">
+                      <ProOfferDetails />
+                    </MobileDisclosure>
+                    {billingEnabled ? <div className="vq-settings-billing-checkout flex flex-wrap items-center gap-3">
+                      <button type="button" disabled={pending.billing} onClick={() => openBilling("checkout")} className="vq-btn-primary">Assinar Pro</button>
+                      <span className="text-sm font-semibold">{PUBLIC_PRODUCT.pro.priceLabel}/mês</span>
+                    </div> : <p className="text-sm text-[var(--muted)]">A assinatura não está disponível neste momento.</p>}
                   </div>
-                <option value="America/Sao_Paulo">Brasília</option>
+                  <p className="vq-settings-billing-hint mt-4 text-sm text-[var(--muted)]">No Gratuito, você pode criar clientes, projetos e tarefas sem cota de plano.</p>
                 </>
               ) : null}
-              <div className="mt-4 flex flex-wrap gap-3">
-                {billingEnabled && !billing?.proAccess && <button disabled={busy} onClick={() => openBilling("checkout")} className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white">Assinar Pro</button>}
-                {billingEnabled && billing?.subscription?.hasStripeCustomer && <button disabled={busy} onClick={() => openBilling("portal")} className="rounded-lg border border-slate-300 px-4 py-2 font-semibold dark:border-slate-700">Gerenciar cobrança</button>}
+              <div className="vq-settings-billing-portal mt-4 flex flex-wrap gap-3">
+                {billingEnabled && billing?.subscription?.hasStripeCustomer && <button disabled={pending.billing} onClick={() => openBilling("portal")} className="vq-btn-secondary">Gerenciar cobrança</button>}
               </div>
-              <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">A cobrança é processada pela Stripe. O Vaqen envia apenas o identificador da sua conta e seu e-mail para vincular a assinatura; dados de cartão não passam pelos servidores do Vaqen.</p>
+              {billingEnabled && <p className="vq-settings-billing-hint mt-3 text-xs leading-5 text-[var(--muted)]">A cobrança é processada pela Stripe. Dados de cartão não passam pelos servidores do Vaqen.</p>}
             </Section>
           )}
 
           {activeTab === "data" && (
-            <Section title="Dados da conta">
+            <Section title="Privacidade e dados">
               <div className="flex flex-wrap gap-3">
-                <a href="/api/account/export" className="rounded-lg border border-slate-300 px-4 py-2 font-semibold dark:border-slate-700">Exportar ZIP</a>
-                <button disabled={busy} onClick={deleteAccount} className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 font-semibold text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">Excluir conta</button>
+                <a href="/api/account/export" className="vq-btn-secondary">Exportar ZIP</a>
+                <button onClick={() => { setConfirmation(""); setDeleteError(""); setDeleteReauth(false); deleteDialog.current?.showModal() }} className="vq-btn-danger">Excluir conta</button>
               </div>
               <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">A exclusão cancela a assinatura antes de remover os dados permanentemente.</p>
             </Section>
           )}
+      {feedback[activeTab] && <p role="status" className="vq-surface p-4 text-sm">{feedback[activeTab]}</p>}
     </div>
   )
 
   return (
-    <main className="mx-auto max-w-6xl px-4 py-6 text-slate-950 dark:text-white sm:py-10">
-      <div className="max-w-3xl">
-        <p className="text-xs font-bold uppercase tracking-[0.24em] text-indigo-600 dark:text-indigo-300">Configurações</p>
-        <h1 className="mt-2 text-3xl font-bold">Central da conta</h1>
-        <p className="mt-2 text-slate-600 dark:text-slate-300">Gerencie preferências, segurança, notificações, plano e dados da sua conta.</p>
-      </div>
+    <main className="vq-page vq-mobile-settings min-h-screen max-w-6xl" data-section={isSettingsTab(tab) ? tab : undefined} data-vq-route-ready>
+      <PageHeader title="Configurações" description="Gerencie sua conta, segurança, notificações, assinatura e dados." />
+      {isSettingsTab(tab) && <Link href="/settings" className="vq-btn-secondary mt-4 md:hidden">Voltar às configurações</Link>}
 
-      {message && <p role="status" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 text-sm font-semibold text-slate-700 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">{message}</p>}
 
-      <div className="mt-8 grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <aside className="h-fit rounded-2xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <nav className="grid gap-1" aria-label="Menu de configurações">
-            {settingsTabs.map((tab) => {
+      <div className="mt-6 grid min-w-0 gap-2 lg:mt-8 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] lg:grid-rows-[repeat(6,max-content)_1fr] lg:gap-x-6" role="group" aria-label="Seções de configurações">
+            {settingsTabs.map((tab, index) => {
               const active = activeTab === tab.id
               return (
-                <div key={tab.id} className="space-y-2">
-                  <button type="button" onClick={() => setActiveTab(tab.id)} className={active ? "w-full rounded-xl bg-indigo-600 px-4 py-3 text-left text-white shadow-sm" : "w-full rounded-xl px-4 py-3 text-left text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"}>
+                <Fragment key={tab.id}>
+                  <Link href={`/settings?tab=${tab.id}`} scroll={false} aria-current={active ? "page" : undefined} style={{ "--settings-row": index + 1 } as CSSProperties} className={`vq-mobile-settings-entry vq-surface block w-full px-4 py-3 text-left lg:col-start-1 lg:[grid-row-start:var(--settings-row)] ${active ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--foreground)]" : "text-[var(--muted-strong)] transition hover:bg-[var(--surface-subtle)]"}`}>
                     <span className="block text-sm font-bold">{tab.label}</span>
-                    <span className={active ? "mt-1 block text-xs text-indigo-100" : "mt-1 block text-xs text-slate-500 dark:text-slate-400"}>{tab.description}</span>
-                  </button>
-                  {active && <div className="border-t border-slate-200 pt-2 dark:border-slate-800 lg:hidden">{activeSection}</div>}
-                </div>
+                    <span className="mt-1 block text-xs text-[var(--muted)]">{tab.description}</span>
+                  </Link>
+                  {active && <div className="vq-mobile-settings-content min-w-0 border-l-2 border-[var(--border)] pl-2 lg:col-start-2 lg:row-start-1 lg:row-end-8 lg:border-0 lg:pl-0">{activeSection}</div>}
+                </Fragment>
               )
             })}
-          </nav>
-        </aside>
-
-        <div className="hidden min-w-0 lg:block">{activeSection}</div>
       </div>
+      <dialog ref={deleteDialog} aria-labelledby="delete-account-title" onCancel={(event) => { if (deleting) event.preventDefault() }} className="vq-surface m-auto w-[calc(100%_-_2rem)] max-w-md p-6 text-[var(--foreground)] backdrop:bg-black/60">
+        <form onSubmit={(event) => { event.preventDefault(); void deleteAccount() }}>
+          <h2 id="delete-account-title" className="text-xl font-semibold">Excluir conta definitivamente?</h2>
+          <p className="mt-3 text-sm">Sua assinatura será cancelada e seus dados serão excluídos permanentemente. Esta ação é irreversível.</p>
+          {!deleteReauth && <label className="mt-4 block text-sm">Digite EXCLUIR MINHA CONTA
+            <input className={inputClass} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={deleting} autoComplete="off" />
+          </label>}
+          {deleteError && <p role="alert" className="mt-3 text-sm">{deleteError}</p>}
+          <div className="mt-5 flex flex-wrap gap-3">
+            <button type="button" disabled={deleting} className="vq-btn-secondary" onClick={() => deleteDialog.current?.close()}>Cancelar</button>
+            {deleteReauth
+              ? <button type="button" onClick={reauthenticateForDeletion} disabled={deleting} className="vq-btn-primary">Entrar novamente</button>
+              : <button type="submit" disabled={deleting || confirmation !== "EXCLUIR MINHA CONTA"} className="vq-btn-danger">{deleting ? "Excluindo…" : "Excluir permanentemente"}</button>}
+          </div>
+        </form>
+      </dialog>
     </main>
   )
 }
 
-const inputClass = "mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-slate-950 outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:ring-indigo-500/20"
+const inputClass = "mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-[var(--foreground)] outline-none transition focus:border-[var(--brand)] focus:bg-[var(--surface)] focus:ring-2 focus:ring-[var(--brand-soft)]"
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return <section className="rounded-xl border border-slate-200 bg-white p-5 shadow dark:border-slate-800 dark:bg-slate-900 sm:p-6"><h2 className="mb-4 text-xl font-semibold">{title}</h2>{children}</section>
+function ProOfferDetails() {
+  const mobile = useMobileViewport()
+  if (mobile) return (
+    <ul className="vq-settings-billing-benefits list-disc space-y-1 pl-4 text-sm leading-snug text-[var(--foreground)]">
+      <li>Organize entregas no Quadro.</li>
+      <li>Edite tarefas em lote e salve seus filtros.</li>
+      <li>Gere relatórios e acompanhe recebimentos.</li>
+      <li>Convide até 9 pessoas para a empresa.</li>
+    </ul>
+  )
+
+  return <>
+    <h3 className="text-xl font-semibold">Veja o que está parado. Faça o trabalho avançar.</h3>
+    <p className="text-sm text-[var(--muted)]">Quando várias entregas avançam ao mesmo tempo, acompanhe cada etapa pelo Quadro sem abrir uma tarefa por vez.</p>
+    <figure>
+      <figcaption className="mb-2 text-xs font-medium text-[var(--muted)]">Exemplo de Quadro Pro</figcaption>
+      <ul className="grid gap-2 sm:grid-cols-3">
+        {[["Pendente", "Preparar proposta"], ["Em andamento", "Revisar a entrega"], ["Concluída", "Confirmar briefing"]].map(([stage, task]) => (
+          <li key={stage} className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-sm">
+            <strong className="block">{stage}</strong><span className="mt-1 block text-[var(--muted)]">{task}</span>
+          </li>
+        ))}
+      </ul>
+    </figure>
+    <ul className="list-disc space-y-2 pl-5 text-sm">
+      <li><strong>Organize entregas no Quadro.</strong> Veja o andamento e mova tarefas entre etapas.</li>
+      <li><strong>Atualize várias tarefas de uma vez.</strong> Mude situação, prioridade ou projeto em lote.</li>
+      <li><strong>Salve as visualizações que mais usa.</strong> Volte aos seus filtros favoritos sem montar tudo de novo.</li>
+      <li>{COMPANY_PRO_FEATURE}</li>
+    </ul>
+    <p className="text-sm text-[var(--muted)]">Também inclui relatórios para compartilhar avanços e uma central para acompanhar recebimentos.</p>
+  </>
 }
 
-function UsageBox({ title, usage, limits }: { title: string; usage: ResourceMap; limits: ResourceMap }) {
-  const rows: Array<[ResourceKey, string]> = [["client", "clientes"], ["project", "projetos"], ["task", "tarefas"]]
-  return (
-    <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-      <p className="font-semibold text-slate-800 dark:text-white">{title}</p>
-      <div className="mt-2 space-y-1">
-        {rows.map(([key, label]) => {
-          const remaining = Math.max(limits[key] - usage[key], 0)
-          return <p key={key}>{usage[key]}/{limits[key]} {label} · restam {remaining}</p>
-        })}
-      </div>
-    </div>
-  )
+function Section({ title, children, className }: { title: string; children: React.ReactNode; className?: string }) {
+  return <section className={`vq-mobile-compact-card vq-surface p-5 sm:p-6${className ? ` ${className}` : ""}`}><h2 className="mb-4 text-xl font-semibold text-[var(--foreground)]">{title}</h2>{children}</section>
 }
 
 function urlBase64ToUint8Array(base64String: string) {

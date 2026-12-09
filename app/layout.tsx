@@ -1,22 +1,25 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import "./globals.css";
 import Navbar from "@/components/Navbar";
-import QuickCreate from "@/components/QuickCreate";
+import QuickCreate from "@/components/QuickCreateFlow";
 import NotificationCenter from "@/components/NotificationCenter";
 import AppShell from "@/components/AppShell";
 import { ConfirmProvider } from "@/components/ConfirmDialog";
 import { Analytics } from "@vercel/analytics/next";
+import { MobilePwa } from "@/components/MobilePwa";
 
 export const metadata: Metadata = {
   title: "Vaqen",
   description: "Gerenciamento de clientes, projetos e tarefas com foco no trabalho de hoje.",
+  manifest: "/manifest.webmanifest",
   icons: {
-    icon: [{ url: "/vaqen-icon.svg?v=5", type: "image/svg+xml" }],
-    shortcut: ["/vaqen-icon.svg?v=5"],
-    apple: [{ url: "/vaqen-icon.svg?v=5", type: "image/svg+xml" }],
+    icon: [{ url: "/vaqen-favicon.png", type: "image/png", sizes: "32x32" }],
+    apple: [{ url: "/vaqen-apple-touch.png", type: "image/png", sizes: "180x180" }],
   },
 };
+
+export const viewport: Viewport = { viewportFit: "cover" };
 
 export default function RootLayout({
   children,
@@ -26,9 +29,6 @@ export default function RootLayout({
   return (
     <html lang="pt-BR" suppressHydrationWarning>
       <head>
-        <link rel="icon" href="/vaqen-icon.svg?v=5" type="image/svg+xml" />
-        <link rel="shortcut icon" href="/vaqen-icon.svg?v=5" type="image/svg+xml" />
-        <link rel="apple-touch-icon" href="/vaqen-icon.svg?v=5" />
         <meta name="theme-color" content="#5c46ff" />
         <script
           dangerouslySetInnerHTML={{
@@ -47,7 +47,7 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body className="antialiased bg-slate-50 text-slate-900">
+      <body className="bg-[var(--background)] text-[var(--foreground)] antialiased">
         <ConfirmProvider>
           <Navbar />
           <NotificationCenter />
@@ -55,6 +55,7 @@ export default function RootLayout({
         <Suspense fallback={null}>
         </Suspense>
         <AppShell>{children}</AppShell>
+          <MobilePwa />
           <Analytics />
         </ConfirmProvider>
       </body>

@@ -1,6 +1,7 @@
 import webpush from "web-push"
 import { prisma } from "@/lib/prisma"
 import { getServerEnv } from "@/lib/env"
+import { canonicalPushEndpoint } from "@/lib/push-subscription"
 
 type PushPayload = {
   title: string
@@ -30,15 +31,17 @@ export async function sendPushToUser(userId: string, payload: PushPayload) {
     body: payload.body,
     url: payload.url ?? "/today",
     tag: payload.tag ?? undefined,
-    icon: "/vaqen-icon.svg",
+    icon: "/vaqen-brand.png",
   })
 
   await Promise.allSettled(subscriptions.map(async (subscription) => {
+    const endpoint = canonicalPushEndpoint(subscription.endpoint)
+    if (!endpoint) return
     try {
       await webpush.sendNotification({
-        endpoint: subscription.endpoint,
+        endpoint,
         keys: { p256dh: subscription.p256dh, auth: subscription.auth },
-      }, body)
+      }, body, { timeout: 5000 })
     } catch (error) {
       const statusCode = typeof error === "object" && error && "statusCode" in error ? Number((error as { statusCode?: unknown }).statusCode) : 0
       if ([404, 410].includes(statusCode)) {

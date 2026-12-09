@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
-import { PlanLimitError, PlanDailyQuotaError } from "@/lib/plans"
 
 export function unauthorized() {
   return NextResponse.json(
@@ -22,22 +21,6 @@ export function notFound(message = "Registro nao encontrado") {
 }
 
 export function apiError(cause: unknown, fallback = "Nao foi possivel concluir a operacao") {
-  if (cause instanceof PlanLimitError || cause instanceof PlanDailyQuotaError) {
-    return NextResponse.json(
-      {
-        error: {
-          code: cause.code,
-          message: cause.message,
-          resource: cause.resource,
-          limit: cause.limit,
-          used: cause.used,
-          ...(cause instanceof PlanDailyQuotaError ? { periodKey: cause.periodKey } : {}),
-        },
-      },
-      { status: 403 }
-    )
-  }
-
   if (cause instanceof z.ZodError) {
     return validationError()
   }

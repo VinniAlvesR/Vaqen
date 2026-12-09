@@ -1,214 +1,162 @@
-﻿"use client"
+"use client"
+
+import { MobileDisclosure, ResponsiveFilters } from "@/components/MobileSheet"
+import MobileSummary, { type MobileMetric } from "@/components/MobileSummary"
+/* eslint-disable react/jsx-key */
 
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useState } from "react"
+import dynamic from "next/dynamic"
+import DeferredPlot from "@/components/DeferredPlot"
+import { AlertCircle, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, CalendarClock, Check, Mail, MessageCircle, Plus, ReceiptText, Settings2, X } from "lucide-react"
+import PageHeader from "@/components/PageHeader"
+import LoadingState from "@/components/LoadingState"
+import { useReadLane } from "@/hooks/useReadLane"
 
-type DisplayStatus = "PENDING" | "PAID" | "OVERDUE" | "CANCELED"
-
-type Payment = {
-  id: string
-  projectId: string
-  description: string
-  amountCents: number
-  dueDate: string
-  paidAt: string | null
-  status: DisplayStatus
-  displayStatus: DisplayStatus
-  method: string
-  notes?: string | null
-  project: { id: string; name: string; client?: { id: string; name: string } | null }
+type Project = { id: string; name: string; clientName?: string | null }
+type Overview = {
+  access: { pro: boolean; preview: boolean }; period: { key: string }
+  settings: { monthlyRevenueGoalCents: number; taxReservePercent: number } | null
+  kpis: { realizedBalanceCents: number; forecastBalanceCents: number; overdueCents: number; overdueExpenseCents: number; taxReserveCents: number; goalProgress: number | null; receivedCents: number; paidExpensesCents: number }
+  today: { collections: number; upcomingReceipts: number; dueExpenses: number; deferredActions: number }
+  cashFlow: Array<{ label: string; incomeCents: number; expenseCents: number; balanceCents: number; realizedIncomeCents: number; realizedExpenseCents: number; realizedBalanceCents: number }>
+  collectionQueue: Collection[]
+  projectProfit: Array<{ id: string; name: string; clientName: string | null; contractedRevenueCents: number; expectedCostCents: number; expectedProfitCents: number; realizedRevenueCents: number; realizedCostCents: number; realizedProfitCents: number }>
+  ledger: Ledger[]
+  diagnostics: { projectsWithoutPlan: Array<{ id: string; name: string; clientName: string | null; valueCents: number }> }
 }
+type Collection = { id: string; projectId: string; description: string; amountCents: number; dueDate: string; status: string; projectName: string; client?: { id: string; name: string; email: string | null; phone: string | null } | null; lastContact?: { contactedAt: string; nextActionAt: string | null } | null }
+type Ledger = { id: string; sourceId: string; type: "INCOME" | "EXPENSE"; description: string; amountCents: number; date: string; status: string; projectId: string | null; projectName: string | null; clientName: string | null; category: string | null }
+type Modal = "expense" | "income" | "settings" | "collection" | null
+const CashFlowChart = dynamic(() => import("@/components/dashboard/AnalyticsCharts").then((module) => module.CashFlowChart), { ssr: false })
 
-type FinanceSummary = {
-  periodKey: string
-  totals: {
-    receivableCents: number
-    receivedThisMonthCents: number
-    overdueCents: number
-    dueThisMonthCents: number
-    overdueCount: number
-    openCount: number
-  }
-  upcomingPayments: Payment[]
-  payments: Payment[]
-  topClients: Array<{ id: string; name: string; amountCents: number }>
-  topProjects: Array<{ id: string; name: string; clientName: string | null; amountCents: number }>
-}
-
-type Option = { id: string; name: string; clientName?: string | null }
-
-const statusOptions = [
-  { value: "ALL", label: "Todos" },
-  { value: "PENDING", label: "Pendentes" },
-  { value: "OVERDUE", label: "Atrasados" },
-  { value: "PAID", label: "Recebidos" },
-  { value: "CANCELED", label: "Cancelados" },
-]
+const categories = [{ value: "SOFTWARE", label: "Software" }, { value: "MARKETING", label: "Marketing" }, { value: "TAX", label: "Impostos" }, { value: "CONTRACTOR", label: "Terceiros" }, { value: "EQUIPMENT", label: "Equipamentos" }, { value: "OPERATIONS", label: "Operação" }, { value: "OTHER", label: "Outros" }]
 
 export default function FinancePage() {
-  const [summary, setSummary] = useState<FinanceSummary | null>(null)
-  const [clients, setClients] = useState<Option[]>([])
-  const [projects, setProjects] = useState<Option[]>([])
-  const [status, setStatus] = useState("ALL")
-  const [clientId, setClientId] = useState("")
-  const [projectId, setProjectId] = useState("")
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [data, setData] = useState<Overview | null>(null)
+  const [month, setMonth] = useState(currentMonth())
+  const [modal, setModal] = useState<Modal>(null)
+  const [collection, setCollection] = useState<Collection | null>(null)
   const [loading, setLoading] = useState(true)
-  const [locked, setLocked] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const [ledgerType, setLedgerType] = useState("ALL")
+  const [ledgerStatus, setLedgerStatus] = useState("ALL")
+  const read = useReadLane(month)
 
   const load = useCallback(async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      const params = new URLSearchParams({ status, month })
-      if (clientId) params.set("clientId", clientId)
-      if (projectId) params.set("projectId", projectId)
-      const response = await fetch(`/api/finance/summary?${params.toString()}`, { cache: "no-store" })
-      if (response.status === 403) {
-        setLocked(true)
-        setSummary(null)
-        return
-      }
-      const payload = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(payload?.error?.message ?? "Não foi possível carregar o financeiro")
-      setLocked(false)
-      setSummary(payload)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro desconhecido")
-    } finally {
-      setLoading(false)
-    }
-  }, [clientId, month, projectId, status])
+    const signal = read.start()
+    if (signal.aborted) return
+    setLoading(true); setError(null)
+    try { const response = await fetch(`/api/finance/overview?month=${month}`, { cache: "no-store", signal }); const payload = await response.json().catch(() => null); if (!response.ok) throw new Error(payload?.error?.message || "Não foi possível carregar o financeiro"); if (!signal.aborted) setData(payload) }
+    catch (cause) { if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Erro inesperado") }
+    finally { if (!signal.aborted) setLoading(false) }
+  }, [month, read])
 
+  useEffect(() => { const timer = window.setTimeout(() => void load(), 0); return () => window.clearTimeout(timer) }, [load])
+  const filteredLedger = useMemo(() => data?.ledger.filter((item) => (ledgerType === "ALL" || item.type === ledgerType) && (ledgerStatus === "ALL" || item.status === ledgerStatus)) ?? [], [data, ledgerStatus, ledgerType])
+
+  if (!data) return <main className="vq-page">{loading ? <LoadingState message="Organizando seu financeiro..."/> : <ErrorMessage message={error || "Não foi possível carregar a Central Financeira."} retry={load}/>}</main>
+  const pro = data.access.pro
+  const metrics: Array<Omit<MobileMetric, "detail"> & { helper: string }> = [
+    { label: "Saldo realizado", value: money(data.kpis.realizedBalanceCents), helper: `${money(data.kpis.receivedCents)} entrou · ${money(data.kpis.paidExpensesCents)} saiu`, tone: data.kpis.realizedBalanceCents >= 0 ? "good" : "danger" },
+    { label: "Resultado previsto", value: money(data.kpis.forecastBalanceCents), helper: "Recebimentos menos despesas do mês" },
+    { label: "Atrasado para receber", value: money(data.kpis.overdueCents), helper: data.kpis.overdueExpenseCents ? `${money(data.kpis.overdueExpenseCents)} em despesas atrasadas` : "Sem despesas atrasadas", tone: data.kpis.overdueCents ? "danger" : "good" },
+    { label: "Reserva para impostos", value: pro ? money(data.kpis.taxReserveCents) : "Pro", helper: pro ? `${data.settings?.taxReservePercent ?? 0}% do que foi recebido` : "Estimativa configurável" },
+    { label: "Meta mensal", value: pro ? data.kpis.goalProgress === null ? "Defina sua meta" : `${data.kpis.goalProgress}%` : "Pro", helper: pro && data.settings?.monthlyRevenueGoalCents ? `Meta de ${money(data.settings.monthlyRevenueGoalCents)}` : "Acompanhe seu objetivo mensal" },
+  ]
+
+  function openCollection(item: Collection) { setCollection(item); setModal("collection") }
+  function done() { setModal(null); setCollection(null); void load() }
+
+  return <main className="vq-finance-page vq-page min-h-screen max-w-7xl" aria-busy={loading} data-vq-route-ready={data.period.key === month ? "/finance" : undefined}>
+    <PageHeader title="Financeiro" description="Decida o que cobrar, proteja seu caixa e entenda o lucro de cada entrega." actions={
+      <div className="vq-finance-toolbar flex flex-wrap gap-2">
+        <MonthControl month={month} setMonth={setMonth}/>
+        {pro && <div className="vq-finance-shortcuts contents">
+          <button type="button" className="vq-btn-secondary" onClick={() => setModal("settings")} aria-label="Planejamento">
+            <Settings2 size={17} aria-hidden="true"/><span className="hidden md:inline">Planejamento</span>
+          </button>
+          <button type="button" className="vq-btn-secondary" onClick={() => setModal("expense")}>
+            <Plus size={17} aria-hidden="true"/><span className="md:hidden">Despesa</span><span className="hidden md:inline">Registrar despesa</span>
+          </button>
+          <button type="button" className="vq-btn-primary" onClick={() => setModal("income")}>
+            <Plus size={17} aria-hidden="true"/><span className="md:hidden">Recebimento</span><span className="hidden md:inline">Criar recebimento</span>
+          </button>
+        </div>}
+      </div>
+    }/>
+    {error ? <div className="mt-5"><ErrorMessage message={error} retry={load}/></div> : null}
+    {data.period.key !== month ? <div className="mt-5">{loading || !error ? <LoadingState message="Carregando o mês selecionado..."/> : null}</div> : <>
+
+    <MobileDisclosure title="O que precisa de atenção" count={data.today.collections}><section className="vq-mobile-compact-card vq-surface mt-6 p-5 sm:p-6"><div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="vq-label">Hoje no financeiro</p><h2 className="mt-2 text-xl font-semibold">O que merece sua atenção agora</h2></div>{data.today.collections ? <span className="text-sm font-semibold text-[var(--danger)]">{data.today.collections} {data.today.collections === 1 ? "cobrança pendente" : "cobranças pendentes"}</span> : <span className="text-sm font-medium text-emerald-600">Nenhuma cobrança urgente</span>}</div><div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><ActionStat icon={<MessageCircle/>} label="Cobrar" value={data.today.collections}/><ActionStat icon={<ArrowDownRight/>} label="Entradas em 7 dias" value={data.today.upcomingReceipts}/><ActionStat icon={<ReceiptText/>} label="Despesas em 7 dias" value={data.today.dueExpenses}/><ActionStat icon={<CalendarClock/>} label="Retornos para hoje" value={data.today.deferredActions}/></div></section></MobileDisclosure>
+
+    <MobileSummary title="Resumo financeiro" items={metrics.map(({ helper, ...metric }) => ({ ...metric, detail: helper }))}/>
+    <section className="mt-5 hidden gap-4 md:grid md:grid-cols-2 xl:grid-cols-5">{metrics.map((metric) => <Kpi key={metric.label} {...metric}/>)}</section>
+
+    {!pro ? <><FreePreview diagnostics={data.diagnostics.projectsWithoutPlan}/><PreviewMovements items={data.ledger}/></> : <>
+      <MobileDisclosure title="Previsão de caixa e cobranças" defer><section className="mt-6 grid gap-5 xl:grid-cols-[1.35fr_0.65fr]">
+        <article className="vq-mobile-compact-card vq-surface min-w-0 p-5 sm:p-6"><div><p className="vq-label">Próximos 90 dias</p><h2 className="mt-2 text-xl font-semibold">Previsão de caixa</h2><p className="mt-1 text-sm text-[var(--muted)]">Entradas, saídas e saldo acumulado por semana.</p></div>{data.cashFlow.some((row) => row.incomeCents || row.expenseCents) ? <div className="mt-6 h-80"><DeferredPlot height={320}><CashFlowChart rows={data.cashFlow}/></DeferredPlot></div> : <Empty text="Adicione recebimentos e despesas para visualizar sua previsão."/>}</article>
+        <CollectionQueue items={data.collectionQueue} open={openCollection}/>
+      </section></MobileDisclosure>
+
+      <MobileDisclosure title="Lucro por projeto" defer><section className="vq-mobile-compact-card vq-surface mt-6 p-5 sm:p-6"><div><p className="vq-label">Rentabilidade</p><h2 className="mt-2 text-xl font-semibold">Lucro por projeto</h2><p className="mt-1 text-sm text-[var(--muted)]">Compare o que foi contratado com o que realmente entrou e saiu.</p></div><div className="mt-4 space-y-2 md:hidden">{data.projectProfit.map((item) => <details key={item.id} className="vq-surface-subtle p-3"><summary className="min-h-11 cursor-pointer font-semibold">{item.name}<span className="vq-muted ml-2 text-sm">{money(item.realizedProfitCents)}</span></summary><dl className="mt-2 space-y-2 text-sm">{[["Cliente",item.clientName || "Sem cliente"],["Contratado",money(item.contractedRevenueCents)],["Custos previstos",money(item.expectedCostCents)],["Margem prevista",money(item.expectedProfitCents)],["Recebido",money(item.realizedRevenueCents)],["Margem realizada",money(item.realizedProfitCents)]].map(([label,value]) => <div key={label} className="flex flex-wrap justify-between gap-2"><dt className="vq-muted">{label}</dt><dd>{value}</dd></div>)}</dl><Link className="vq-btn-secondary mt-3" href={`/work?entity=project&id=${item.id}`}>Abrir projeto</Link></details>)}{!data.projectProfit.length && <Empty text="Vincule valores e despesas aos projetos para comparar suas margens."/>}</div><div className="mt-5 hidden overflow-x-auto md:block"><table className="min-w-[850px] w-full text-left text-sm"><thead><tr className="border-b border-[var(--border)] text-[var(--muted)]"><Th>Projeto</Th><Th>Contratado</Th><Th>Custos previstos</Th><Th>Margem prevista</Th><Th>Recebido</Th><Th>Margem realizada</Th></tr></thead><tbody>{data.projectProfit.map((item) => <tr className="border-b border-[var(--border)]" key={item.id}><Td><Link className="font-semibold text-[var(--foreground)] hover:text-[var(--brand)]" href={`/work?entity=project&id=${item.id}`}>{item.name}</Link><span className="block text-xs text-[var(--muted)]">{item.clientName || "Sem cliente"}</span></Td><Td>{money(item.contractedRevenueCents)}</Td><Td>{money(item.expectedCostCents)}</Td><Td tone={item.expectedProfitCents >= 0}>{money(item.expectedProfitCents)}</Td><Td>{money(item.realizedRevenueCents)}</Td><Td tone={item.realizedProfitCents >= 0}>{money(item.realizedProfitCents)}</Td></tr>)}{!data.projectProfit.length ? <tr><td colSpan={6}><Empty text="Vincule valores e despesas aos projetos para comparar suas margens."/></td></tr> : null}</tbody></table></div></section></MobileDisclosure>
+
+      <MobileDisclosure title="Extrato do mês" count={filteredLedger.length}><section className="vq-mobile-compact-card vq-surface mt-6 p-5 sm:p-6"><div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="vq-label">Movimentações</p><h2 className="mt-2 text-xl font-semibold">Extrato do mês</h2></div><ResponsiveFilters title="Filtrar extrato"><div className="vq-mobile-ledger-filters flex gap-2"><select className={inputClass} value={ledgerType} onChange={(event) => setLedgerType(event.target.value)}><option value="ALL">Entradas e saídas</option><option value="INCOME">Entradas</option><option value="EXPENSE">Saídas</option></select><select className={inputClass} value={ledgerStatus} onChange={(event) => setLedgerStatus(event.target.value)}><option value="ALL">Todos os status</option><option value="PAID">Realizados</option><option value="PENDING">Pendentes</option><option value="OVERDUE">Atrasados</option><option value="CANCELED">Cancelados</option></select></div></ResponsiveFilters></div><div className="mt-5 space-y-2">{filteredLedger.map((item) => <LedgerRow item={item} refresh={load}/>) }{!filteredLedger.length ? <Empty text="Nenhuma movimentação encontrada neste período."/> : null}</div></section></MobileDisclosure>
+
+      {data.diagnostics.projectsWithoutPlan.length ? <MobileDisclosure title="Projetos sem plano de recebimento" count={data.diagnostics.projectsWithoutPlan.length}><section className="vq-mobile-compact-card vq-surface mt-6 p-5 sm:p-6"><p className="vq-label">Organização pendente</p><h2 className="mt-2 text-xl font-semibold">Projetos sem plano de recebimento</h2><div className="mt-4 grid gap-3 md:grid-cols-2">{data.diagnostics.projectsWithoutPlan.map((project) => <div className="vq-surface-subtle flex items-center justify-between gap-3 p-4" key={project.id}><div><p className="font-semibold">{project.name}</p><p className="text-sm text-[var(--muted)]">{project.clientName || "Sem cliente"} · {money(project.valueCents)}</p></div><button className="vq-btn-secondary" onClick={() => setModal("income")}>Organizar</button></div>)}</div></section></MobileDisclosure> : null}
+    </>}
+
+    {modal === "expense" || modal === "income" ? <ProjectForm key={modal} kind={modal} close={() => setModal(null)} done={done}/> : null}
+    {modal === "settings" && data.settings ? <SettingsModal settings={data.settings} close={() => setModal(null)} done={done}/> : null}
+    {modal === "collection" && collection ? <CollectionModal item={collection} close={() => { setModal(null); setCollection(null) }} done={done}/> : null}
+    </>}
+  </main>
+}
+
+function ProjectForm({ kind, close, done }: { kind: "expense" | "income"; close: () => void; done: () => void }) {
+  const [projects, setProjects] = useState<Project[] | null>(null)
+  const [error, setError] = useState("")
+  const [retry, setRetry] = useState(0)
   useEffect(() => {
-    Promise.all([fetch("/api/clients"), fetch("/api/projects?lifecycle=all")]).then(async ([clientRes, projectRes]) => {
-      if (clientRes.ok) setClients(await clientRes.json())
-      if (projectRes.ok) setProjects(await projectRes.json())
-    }).catch(() => null)
-  }, [])
-
-  useEffect(() => { load() }, [load])
-
-  const visibleProjects = useMemo(() => clientId ? projects.filter((project) => project.clientName && clients.find((client) => client.id === clientId)?.name === project.clientName) : projects, [clientId, clients, projects])
-
-  async function markAsPaid(payment: Payment) {
-    try {
-      setBusyId(payment.id)
-      const response = await fetch(`/api/projects/${payment.projectId}/payments/${payment.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paid: true }),
-      })
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null)
-        throw new Error(payload?.error?.message ?? "Não foi possível marcar como recebido")
-      }
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro desconhecido")
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  if (locked) return <LockedFinance />
-
-  return (
-    <main className="mx-auto max-w-7xl px-4 py-8 text-slate-950 dark:text-white sm:px-6 lg:px-8">
-      <section className="overflow-hidden rounded-[2rem] border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-8">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <p className="text-sm font-black uppercase tracking-[0.28em] text-indigo-600 dark:text-indigo-300">Pro</p>
-            <h1 className="mt-3 text-3xl font-black tracking-tight sm:text-4xl">Central Financeira</h1>
-            <p className="mt-2 max-w-2xl text-slate-600 dark:text-slate-300">Controle recebíveis, pagamentos atrasados e receita por cliente/projeto sem processar cobrança pelo Vaqen.</p>
-          </div>
-          <Link href="/projects" className="w-fit rounded-full bg-indigo-600 px-5 py-3 text-sm font-bold text-white hover:bg-indigo-700">Criar plano em um projeto</Link>
-        </div>
-      </section>
-
-      <section className="mt-6 rounded-[2rem] border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="grid gap-4 md:grid-cols-4">
-          <Field label="Mês"><input type="month" value={month} onChange={(event) => setMonth(event.target.value)} className={inputClass} /></Field>
-          <Field label="Status"><select value={status} onChange={(event) => setStatus(event.target.value)} className={inputClass}>{statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></Field>
-          <Field label="Cliente"><select value={clientId} onChange={(event) => { setClientId(event.target.value); setProjectId("") }} className={inputClass}><option value="">Todos</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></Field>
-          <Field label="Projeto"><select value={projectId} onChange={(event) => setProjectId(event.target.value)} className={inputClass}><option value="">Todos</option>{visibleProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></Field>
-        </div>
-      </section>
-
-      {error ? <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">{error}</div> : null}
-      {loading ? <p className="mt-8 text-slate-500 dark:text-slate-400">Carregando financeiro...</p> : null}
-
-      {summary ? (
-        <>
-          <section className="mt-6 grid gap-4 md:grid-cols-4">
-            <MetricCard label="A receber" value={formatMoney(summary.totals.receivableCents)} helper={`${summary.totals.openCount} parcela(s) abertas`} tone="indigo" />
-            <MetricCard label="Recebido no mês" value={formatMoney(summary.totals.receivedThisMonthCents)} helper={`Período ${summary.periodKey}`} tone="emerald" />
-            <MetricCard label="Atrasado" value={formatMoney(summary.totals.overdueCents)} helper={`${summary.totals.overdueCount} parcela(s) vencidas`} tone="red" />
-            <MetricCard label="Vence no mês" value={formatMoney(summary.totals.dueThisMonthCents)} helper="Previsão de entrada" tone="sky" />
-          </section>
-
-          <section className="mt-6 grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
-            <div className="rounded-[2rem] border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center justify-between gap-4"><h2 className="text-xl font-black">Recebíveis</h2><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600 dark:bg-slate-950 dark:text-slate-300">Até 100 itens</span></div>
-              <div className="mt-5 overflow-x-auto">
-                <table className="min-w-full text-left text-sm">
-                  <thead><tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400"><th className="py-3 pr-4">Descrição</th><th className="px-4 py-3">Projeto</th><th className="px-4 py-3">Vencimento</th><th className="px-4 py-3">Valor</th><th className="px-4 py-3">Status</th><th className="py-3 pl-4 text-right">Ação</th></tr></thead>
-                  <tbody>{summary.payments.length ? summary.payments.map((payment) => <tr key={payment.id} className="border-b border-slate-100 dark:border-slate-800"><td className="py-4 pr-4 font-semibold text-slate-900 dark:text-white">{payment.description}</td><td className="px-4 py-4"><Link href={`/projects/${payment.projectId}`} className="text-indigo-700 hover:underline dark:text-indigo-300">{payment.project.name}</Link><p className="text-xs text-slate-500">{payment.project.client?.name ?? "Sem cliente"}</p></td><td className="px-4 py-4 text-slate-600 dark:text-slate-300">{formatDate(payment.dueDate)}</td><td className="px-4 py-4 font-bold">{formatMoney(payment.amountCents)}</td><td className="px-4 py-4"><StatusBadge status={payment.displayStatus} /></td><td className="py-4 pl-4 text-right">{payment.displayStatus !== "PAID" && payment.displayStatus !== "CANCELED" ? <button disabled={busyId === payment.id} onClick={() => markAsPaid(payment)} className="rounded-full bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60">Recebido</button> : <span className="text-xs text-slate-400">-</span>}</td></tr>) : <tr><td colSpan={6} className="py-8 text-center text-slate-500 dark:text-slate-400">Nenhum recebível encontrado.</td></tr>}</tbody>
-                </table>
-              </div>
-            </div>
-
-            <aside className="space-y-6">
-              <Ranking title="Clientes com maior valor" items={summary.topClients.map((item) => ({ id: item.id, name: item.name, helper: formatMoney(item.amountCents) }))} />
-              <Ranking title="Projetos mais valiosos" items={summary.topProjects.map((item) => ({ id: item.id, name: item.name, helper: `${formatMoney(item.amountCents)}${item.clientName ? ` · ${item.clientName}` : ""}` }))} />
-            </aside>
-          </section>
-        </>
-      ) : null}
-    </main>
-  )
+    const controller = new AbortController()
+    fetch("/api/projects?lifecycle=all", { cache: "no-store", signal: controller.signal })
+      .then((response) => { if (!response.ok) throw new Error(); return response.json() })
+      .then((items) => { if (!controller.signal.aborted) setProjects(items) })
+      .catch(() => { if (!controller.signal.aborted) setError("Não foi possível carregar os projetos.") })
+    return () => controller.abort()
+  }, [retry])
+  const Form = kind === "expense" ? ExpenseModal : IncomeModal
+  const projectStatus = error
+    ? <ErrorMessage message={error} retry={() => { setError(""); setRetry((value) => value + 1) }}/>
+    : !projects ? <p role="status" className="text-sm text-[var(--muted)]">Carregando projetos…</p> : null
+  return <Form projects={projects ?? []} projectStatus={projectStatus} close={close} done={done}/>
 }
 
-function LockedFinance() {
-  return (
-    <main className="mx-auto max-w-4xl px-4 py-12 text-slate-950 dark:text-white sm:px-6">
-      <section className="rounded-[2rem] border border-indigo-200 bg-indigo-50 p-8 shadow-sm dark:border-indigo-500/40 dark:bg-indigo-950/20">
-        <p className="text-sm font-black uppercase tracking-[0.28em] text-indigo-700 dark:text-indigo-300">Pro</p>
-        <h1 className="mt-3 text-3xl font-black">Central Financeira</h1>
-        <p className="mt-3 max-w-2xl text-slate-700 dark:text-slate-300">Veja valores a receber, pagamentos atrasados, receita por cliente e previsibilidade de entrada. Este diagnóstico financeiro é exclusivo para assinantes Pro.</p>
-        <Link href="/pricing" className="mt-6 inline-flex rounded-full bg-indigo-600 px-5 py-3 text-sm font-bold text-white hover:bg-indigo-700">Ver plano Pro</Link>
-      </section>
-    </main>
-  )
-}
+function ActionStat({ icon, label, value }: { icon: React.ReactNode; label: string; value: number }) { return <div className="vq-surface-subtle flex items-center gap-3 p-4"><span className="text-[var(--brand)] [&>svg]:h-5 [&>svg]:w-5">{icon}</span><span><strong className="block text-xl">{value}</strong><span className="text-sm text-[var(--muted)]">{label}</span></span></div> }
+function Kpi({ label, value, helper, tone }: { label: string; value: string; helper: string; tone?: "good" | "danger" }) { return <article className="vq-surface p-5"><p className="vq-label">{label}</p><p className={`mt-3 text-2xl font-semibold ${tone === "good" ? "text-emerald-600" : tone === "danger" ? "text-[var(--danger)]" : ""}`}>{value}</p><p className="mt-2 text-xs leading-5 text-[var(--muted)]">{helper}</p></article> }
+function CollectionQueue({ items, open }: { items: Collection[]; open: (item: Collection) => void }) { return <aside className="vq-surface p-5 sm:p-6"><p className="vq-label">Fila de cobranças</p><h2 className="mt-2 text-xl font-semibold">Próximas ações</h2><div className="mt-5 space-y-3">{items.slice(0, 6).map((item) => <div className="vq-surface-subtle p-4" key={item.id}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate font-semibold">{item.client?.name || item.projectName}</p><p className="mt-1 text-sm text-[var(--muted)]">{money(item.amountCents)} · venceu em {date(item.dueDate)}</p></div><button className="vq-btn-primary px-3" onClick={() => open(item)}>Cobrar</button></div>{item.lastContact ? <p className="mt-2 text-xs text-[var(--muted)]">Último contato em {date(item.lastContact.contactedAt)}</p> : null}</div>)}{!items.length ? <Empty text="Nenhuma cobrança precisa de ação agora."/> : null}</div></aside> }
+function LedgerRow({ item, refresh }: { item: Ledger; refresh: () => void }) { const [busy, setBusy] = useState(false); async function toggle() { setBusy(true); const url = item.type === "EXPENSE" ? `/api/finance/expenses/${item.sourceId}` : `/api/projects/${item.projectId}/payments/${item.sourceId}`; const body = item.type === "EXPENSE" ? { status: "PAID" } : { paid: true }; await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); setBusy(false); refresh() } return <div className="vq-surface-subtle flex flex-col gap-3 p-4 sm:flex-row sm:items-center"><span className={`flex h-9 w-9 items-center justify-center rounded-full ${item.type === "INCOME" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950" : "bg-red-100 text-red-700 dark:bg-red-950"}`}>{item.type === "INCOME" ? <ArrowDownRight size={18}/> : <ArrowUpRight size={18}/>}</span><div className="min-w-0 flex-1"><p className="truncate font-semibold">{item.description}</p><p className="text-sm text-[var(--muted)]">{date(item.date)}{item.projectName ? ` · ${item.projectName}` : " · Negócio"}</p></div><div className="flex items-center justify-between gap-4 sm:justify-end"><span className={`font-semibold ${item.type === "INCOME" ? "text-emerald-600" : "text-[var(--danger)]"}`}>{item.type === "INCOME" ? "+" : "-"}{money(item.amountCents)}</span>{!["PAID", "CANCELED"].includes(item.status) ? <button disabled={busy} className="vq-btn-ghost px-2" onClick={toggle}><Check size={15}/>Realizado</button> : <Status value={item.status}/>}</div></div> }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <label><span className="mb-2 block text-sm font-bold text-slate-700 dark:text-slate-300">{label}</span>{children}</label>
-}
+function ExpenseModal({ projects, projectStatus, close, done }: ModalBase) { const [form, setForm] = useState({ description: "", category: "OPERATIONS", amount: "", dueDate: isoDate(), projectId: "", notes: "", recurring: false, paid: false }); const [busy, setBusy] = useState(false); const [error, setError] = useState(""); async function save() { setBusy(true); setError(""); const amountCents = Math.round(Number(form.amount.replace(",", ".")) * 100); const payload = { description: form.description, category: form.category, amountCents, dueDate: form.dueDate, projectId: form.projectId || null, notes: form.notes || null }; const response = await fetch(form.recurring ? "/api/finance/recurrences" : "/api/finance/expenses", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form.recurring ? { ...payload, dayOfMonth: Number(form.dueDate.slice(-2)), startsOn: form.dueDate } : { ...payload, paid: form.paid }) }); if (!response.ok) { const body = await response.json().catch(() => null); setError(body?.error?.message || "Não foi possível salvar") } else done(); setBusy(false) } return <Modal title="Registrar despesa" description="Registre um custo do projeto ou da operação." close={close} error={error} footer={<button className="vq-btn-primary" disabled={busy || !form.description || !form.amount} onClick={save}>{busy ? "Salvando..." : "Salvar despesa"}</button>}> {projectStatus}<Fields form={form} setForm={setForm} projects={projects}/><label className="mt-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={form.recurring} onChange={(e) => setForm({ ...form, recurring: e.target.checked })}/>Repetir mensalmente</label>{!form.recurring ? <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={form.paid} onChange={(e) => setForm({ ...form, paid: e.target.checked })}/>Já foi paga</label> : null}</Modal> }
+function Fields({ form, setForm, projects }: { form: { description: string; category: string; amount: string; dueDate: string; projectId: string; notes: string }; setForm: (value: never) => void; projects: Project[] }) { const update = (key: string, value: string) => setForm({ ...form, [key]: value } as never); return <div className="grid gap-4 sm:grid-cols-2"><Field label="Descrição"><input className={inputClass} value={form.description} onChange={(e) => update("description", e.target.value)} placeholder="Ex.: licença de software"/></Field><Field label="Categoria"><select className={inputClass} value={form.category} onChange={(e) => update("category", e.target.value)}>{categories.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></Field><Field label="Valor"><input className={inputClass} type="number" min="0.01" step="0.01" value={form.amount} onChange={(e) => update("amount", e.target.value)}/></Field><Field label="Vencimento"><input className={inputClass} type="date" value={form.dueDate} onChange={(e) => update("dueDate", e.target.value)}/></Field><Field label="Projeto opcional"><select className={inputClass} value={form.projectId} onChange={(e) => update("projectId", e.target.value)}><option value="">Despesa do negócio</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></Field><Field label="Observação"><input className={inputClass} value={form.notes} onChange={(e) => update("notes", e.target.value)}/></Field></div> }
+function IncomeModal({ projects, projectStatus, close, done }: ModalBase) { const [projectId, setProjectId] = useState(""); const [amount, setAmount] = useState(""); const [installments, setInstallments] = useState(1); const [firstDueDate, setFirstDueDate] = useState(isoDate()); const [busy, setBusy] = useState(false); const [error, setError] = useState(""); async function save() { setBusy(true); const response = await fetch(`/api/projects/${projectId}/payments/plan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ totalAmountCents: Math.round(Number(amount.replace(",", ".")) * 100), installments, firstDueDate }) }); if (!response.ok) { const body = await response.json().catch(() => null); setError(body?.error?.message || "Não foi possível criar o recebimento") } else done(); setBusy(false) } return <Modal title="Criar recebimento" description="Organize o valor contratado em uma ou mais parcelas." close={close} error={error} footer={<button className="vq-btn-primary" disabled={busy || !projectId || !amount} onClick={save}>{busy ? "Criando..." : "Criar recebimento"}</button>}>{projectStatus}<div className="grid gap-4 sm:grid-cols-2"><Field label="Projeto"><select className={inputClass} value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">Selecione</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></Field><Field label="Valor total"><input className={inputClass} type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)}/></Field><Field label="Parcelas"><input className={inputClass} type="number" min="1" max="36" value={installments} onChange={(e) => setInstallments(Number(e.target.value))}/></Field><Field label="Primeiro vencimento"><input className={inputClass} type="date" value={firstDueDate} onChange={(e) => setFirstDueDate(e.target.value)}/></Field></div></Modal> }
+function SettingsModal({ settings, close, done }: { settings: NonNullable<Overview["settings"]>; close: () => void; done: () => void }) { const [goal, setGoal] = useState(String(settings.monthlyRevenueGoalCents / 100 || "")); const [tax, setTax] = useState(String(settings.taxReservePercent)); const [busy, setBusy] = useState(false); async function save() { setBusy(true); const response = await fetch("/api/finance/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ monthlyRevenueGoalCents: Math.round(Number(goal.replace(",", ".")) * 100), taxReservePercent: Number(tax.replace(",", ".")) }) }); setBusy(false); if (response.ok) done() } return <Modal title="Planejamento financeiro" description="Defina referências para acompanhar o mês. A reserva é apenas uma estimativa." close={close} footer={<button className="vq-btn-primary" disabled={busy} onClick={save}>Salvar planejamento</button>}><div className="grid gap-4 sm:grid-cols-2"><Field label="Meta mensal de receita"><input className={inputClass} type="number" min="0" step="0.01" value={goal} onChange={(e) => setGoal(e.target.value)}/></Field><Field label="Reserva para impostos (%)"><input className={inputClass} type="number" min="0" max="100" step="0.1" value={tax} onChange={(e) => setTax(e.target.value)}/></Field></div></Modal> }
+function CollectionModal({ item, close, done }: { item: Collection; close: () => void; done: () => void }) { const initial = `Olá${item.client?.name ? `, ${item.client.name}` : ""}. Tudo bem? Passando para lembrar do pagamento de ${money(item.amountCents)}, referente a ${item.projectName}, com vencimento em ${date(item.dueDate)}. Se precisar de alguma informação, estou à disposição.`; const [message, setMessage] = useState(initial); const [channel, setChannel] = useState<"WHATSAPP" | "EMAIL">(item.client?.phone ? "WHATSAPP" : "EMAIL"); const [nextActionDate, setNextActionDate] = useState(isoDate(3)); const [opened, setOpened] = useState(false); const [busy, setBusy] = useState(false); function openChannel() { if (channel === "WHATSAPP") window.open(`https://wa.me/${(item.client?.phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer"); else window.location.href = `mailto:${item.client?.email || ""}?subject=${encodeURIComponent(`Pagamento pendente · ${item.projectName}`)}&body=${encodeURIComponent(message)}`; setOpened(true) } async function confirm() { setBusy(true); const response = await fetch("/api/finance/collections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paymentId: item.id, channel, message, nextActionDate: nextActionDate || null }) }); setBusy(false); if (response.ok) done() } return <Modal title="Preparar cobrança" description="Revise a mensagem. O Vaqen não envia nada automaticamente." close={close} footer={<div className="flex flex-wrap gap-2"><button className="vq-btn-secondary" disabled={channel === "WHATSAPP" ? !item.client?.phone : !item.client?.email} onClick={openChannel}>{channel === "WHATSAPP" ? <MessageCircle size={17}/> : <Mail size={17}/>}Abrir {channel === "WHATSAPP" ? "WhatsApp" : "email"}</button><button className="vq-btn-primary" disabled={!opened || busy} onClick={confirm}>{busy ? "Registrando..." : "Confirmar contato realizado"}</button></div>}><div className="flex gap-2"><button className={channel === "WHATSAPP" ? "vq-btn-primary" : "vq-btn-secondary"} onClick={() => setChannel("WHATSAPP")}>WhatsApp</button><button className={channel === "EMAIL" ? "vq-btn-primary" : "vq-btn-secondary"} onClick={() => setChannel("EMAIL")}>Email</button></div><Field label="Mensagem"><textarea rows={6} className={inputClass} value={message} onChange={(e) => { setMessage(e.target.value); setOpened(false) }}/></Field><Field label="Cobrar novamente em"><input className={inputClass} type="date" value={nextActionDate} onChange={(e) => setNextActionDate(e.target.value)}/></Field>{opened ? <p className="text-sm text-amber-700 dark:text-amber-300">Confirme somente depois de enviar a mensagem no canal escolhido.</p> : null}</Modal> }
 
-const inputClass = "w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:ring-indigo-950"
-
-function MetricCard({ label, value, helper, tone }: { label: string; value: string; helper: string; tone: "indigo" | "emerald" | "red" | "sky" }) {
-  const tones = { indigo: "from-indigo-500 to-violet-500", emerald: "from-emerald-500 to-teal-500", red: "from-red-500 to-rose-500", sky: "from-sky-500 to-cyan-500" }
-  return <article className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900"><div className={`mb-4 h-2 w-14 rounded-full bg-gradient-to-r ${tones[tone]}`} /><p className="text-sm text-slate-500 dark:text-slate-400">{label}</p><p className="mt-2 text-2xl font-black text-slate-950 dark:text-white">{value}</p><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{helper}</p></article>
-}
-
-function Ranking({ title, items }: { title: string; items: Array<{ id: string; name: string; helper: string }> }) {
-  return <section className="rounded-[2rem] border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900"><h2 className="font-black text-slate-950 dark:text-white">{title}</h2><div className="mt-4 space-y-3">{items.length ? items.map((item) => <div key={item.id} className="rounded-2xl bg-slate-50 p-4 dark:bg-slate-950"><p className="font-bold text-slate-900 dark:text-white">{item.name}</p><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{item.helper}</p></div>) : <p className="text-sm text-slate-500 dark:text-slate-400">Sem dados suficientes.</p>}</div></section>
-}
-
-function StatusBadge({ status }: { status: DisplayStatus }) {
-  const labels = { PENDING: "Pendente", PAID: "Recebido", OVERDUE: "Atrasado", CANCELED: "Cancelado" }
-  const colors = { PENDING: "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300", PAID: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300", OVERDUE: "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300", CANCELED: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300" }
-  return <span className={`rounded-full px-3 py-1 text-xs font-bold ${colors[status]}`}>{labels[status]}</span>
-}
-
-function formatMoney(value?: number | null) {
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format((value ?? 0) / 100)
-}
-
-function formatDate(value: string) {
-  return new Date(value).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })
-}
+function FreePreview({ diagnostics }: { diagnostics: Overview["diagnostics"]["projectsWithoutPlan"] }) { return <section className="vq-finance-preview vq-surface mt-6 overflow-hidden"><div className="p-6 sm:p-8"><p className="vq-label">Central Financeira Pro</p><h2 className="mt-2 text-2xl font-semibold">Saiba o que cobrar e quanto cada projeto realmente rende.</h2><p className="mt-3 max-w-2xl text-[var(--muted)]">Despesas, previsão de caixa, lucro por projeto, metas e cobranças assistidas ficam reunidos em uma rotina financeira simples.</p><Link href="/pricing" className="vq-btn-primary mt-5">Conhecer o Pro</Link></div>{diagnostics.length ? <div className="border-t border-[var(--border)] bg-[var(--surface-subtle)] p-6"><p className="font-semibold">Você já tem {diagnostics.length} {diagnostics.length === 1 ? "projeto que pode ser organizado" : "projetos que podem ser organizados"} financeiramente.</p><p className="mt-1 text-sm text-[var(--muted)]">Ative o Pro para transformar valores de projeto em previsões e cobranças.</p></div> : null}</section> }
+function PreviewMovements({ items }: { items: Ledger[] }) { return <section className="vq-mobile-compact-card vq-surface mt-5 p-5 sm:p-6"><p className="vq-label">Prévia da sua operação</p><h2 className="mt-2 text-xl font-semibold">Próximos movimentos</h2><div className="mt-4 space-y-2">{items.slice(0, 3).map((item) => <div className="vq-surface-subtle flex items-center justify-between gap-4 p-4" key={item.id}><div className="min-w-0"><p className="truncate font-medium">{item.description}</p><p className="text-sm text-[var(--muted)]">{date(item.date)}</p></div><strong className={item.type === "INCOME" ? "text-emerald-600" : "text-[var(--danger)]"}>{item.type === "INCOME" ? "+" : "-"}{money(item.amountCents)}</strong></div>)}{!items.length ? <Empty text="Seus primeiros movimentos financeiros aparecerão aqui."/> : null}</div></section> }
+function Modal({ title, description, close, error, footer, children }: { title: string; description: string; close: () => void; error?: string; footer: React.ReactNode; children: React.ReactNode }) { return <div className="vq-mobile-finance-dialog fixed inset-0 z-[80] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4"><section className="vq-surface max-h-[92vh] w-full overflow-y-auto rounded-b-none p-5 shadow-2xl sm:max-w-2xl sm:rounded-[var(--radius-lg)] sm:p-6"><div className="flex items-start justify-between gap-4"><div><h2 className="text-xl font-semibold">{title}</h2><p className="mt-1 text-sm text-[var(--muted)]">{description}</p></div><button aria-label="Fechar" className="vq-btn-ghost px-2" onClick={close}><X size={18}/></button></div>{error ? <p className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{error}</p> : null}<div className="mt-5 space-y-4">{children}</div><div className="mt-6 flex justify-end gap-2"><button className="vq-btn-secondary" onClick={close}>Cancelar</button>{footer}</div></section></div> }
+function MonthControl({ month, setMonth }: { month: string; setMonth: (month: string) => void }) { return <div className="vq-finance-month flex items-center gap-1"><button aria-label="Mês anterior" className="vq-btn-secondary px-3" onClick={() => setMonth(shiftMonth(month, -1))}><ArrowLeft size={16}/></button><input aria-label="Mês" type="month" className={inputClass} value={month} onChange={(e) => setMonth(e.target.value)}/><button aria-label="Próximo mês" className="vq-btn-secondary px-3" onClick={() => setMonth(shiftMonth(month, 1))}><ArrowRight size={16}/></button></div> }
+function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="block"><span className="mb-2 block text-sm font-semibold">{label}</span>{children}</label> }
+function Status({ value }: { value: string }) { const labels: Record<string, string> = { PAID: "Realizado", PENDING: "Pendente", OVERDUE: "Atrasado", CANCELED: "Cancelado" }; return <span className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs font-medium text-[var(--muted)]">{labels[value] || value}</span> }
+function Th({ children }: { children: React.ReactNode }) { return <th className="px-3 py-3 font-medium first:pl-0">{children}</th> }
+function Td({ children, tone }: { children: React.ReactNode; tone?: boolean }) { return <td className={`px-3 py-4 first:pl-0 ${tone === true ? "text-emerald-600" : tone === false ? "text-[var(--danger)]" : ""}`}>{children}</td> }
+function Empty({ text }: { text: string }) { return <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border)] p-6 text-center text-sm text-[var(--muted)]">{text}</div> }
+function ErrorMessage({ message, retry }: { message: string; retry?: () => void }) { return <div className="rounded-[var(--radius-md)] border border-red-300 bg-red-50 p-4 text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200"><div className="flex items-center gap-3"><AlertCircle size={18}/><span className="flex-1">{message}</span>{retry ? <button className="font-semibold underline" onClick={retry}>Tentar novamente</button> : null}</div></div> }
+type ModalBase = { projects: Project[]; projectStatus?: React.ReactNode; close: () => void; done: () => void }
+const inputClass = "w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm text-[var(--foreground)] outline-none focus:border-[var(--brand)] focus:ring-2 focus:ring-[var(--brand-soft)]"
+function money(value: number) { return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value / 100) }
+function date(value: string) { return new Date(value).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }) }
+function currentMonth() { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit" }).format(new Date()) }
+function shiftMonth(key: string, amount: number) { const [year, month] = key.split("-").map(Number); return new Date(Date.UTC(year, month - 1 + amount, 1)).toISOString().slice(0, 7) }
+function isoDate(add = 0) { const value = new Date(); value.setDate(value.getDate() + add); return value.toISOString().slice(0, 10) }

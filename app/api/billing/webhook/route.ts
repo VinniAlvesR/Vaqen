@@ -90,12 +90,21 @@ export async function POST(request: NextRequest) {
     if (event.type.startsWith("customer.subscription.")) {
       const stripeSubscription = event.data.object as Stripe.Subscription
       const item = stripeSubscription.items.data[0]
+      const legacyPeriod = stripeSubscription as Stripe.Subscription & {
+        current_period_start?: number
+        current_period_end?: number
+      }
       const customerId = String(stripeSubscription.customer)
       const userId = stripeSubscription.metadata.userId
       await tx.subscription.updateMany({
         where: {
           ...(userId ? { userId } : { stripeCustomerId: customerId }),
-          stripeEventCreatedAt: { lt: event.created },
+          OR: [
+            { stripeEventCreatedAt: { lt: event.created } },
+            ...(event.type === "customer.subscription.deleted"
+              ? [{ stripeEventCreatedAt: event.created, stripeSubscriptionId: stripeSubscription.id }]
+              : []),
+          ],
         },
         data: {
           plan: stripeSubscription.status === "canceled" ? "FREE" : "PRO",
@@ -104,8 +113,9 @@ export async function POST(request: NextRequest) {
           stripeSubscriptionId: stripeSubscription.id,
           stripePriceId: item?.price.id,
           trialEndsAt: fromUnix(stripeSubscription.trial_end) ?? new Date(),
-          currentPeriodStart: fromUnix(item?.current_period_start),
-          currentPeriodEnd: fromUnix(item?.current_period_end),
+          currentPeriodStart: fromUnix(item?.current_period_start ?? legacyPeriod.current_period_start),
+          currentPeriodEnd: fromUnix(item?.current_period_end ?? legacyPeriod.current_period_end
+            ?? (stripeSubscription.cancel_at_period_end ? stripeSubscription.cancel_at : null)),
           cancelAtPeriodEnd: stripeSubscription.cancel_at_period_end,
           stripeEventCreatedAt: event.created,
         },

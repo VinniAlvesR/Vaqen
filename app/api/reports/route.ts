@@ -1,119 +1,66 @@
 import { NextRequest, NextResponse } from "next/server"
+import { z } from "zod"
 import { prisma } from "@/lib/prisma"
-import { unauthorized } from "@/lib/api"
-import { hasProAccess } from "@/lib/plan-rules"
-import { getUserIdFromRequest } from "@/services/auth"
+import { apiError, forbidden, unauthorized, validationError } from "@/lib/api"
 import { enforceRateLimit } from "@/lib/rate-limit"
+import { hasProAccess } from "@/lib/plan-rules"
+import { reportFilename, reportToCsv } from "@/lib/report-export"
+import { reportToPdf } from "@/lib/report-pdf"
+import { buildReport } from "@/lib/reports"
+import { requireUser } from "@/services/auth"
 
-type ReportRow = Record<string, string | number>
+export const runtime = "nodejs"
 
-function proRequired() {
-  return NextResponse.json({ error: { code: "PRO_REQUIRED", message: "Relatórios são recursos do Vaqen Pro." } }, { status: 403 })
-}
-
-function formatDate(value?: Date | null) {
-  return value ? value.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }) : ""
-}
-
-function formatMoney(value?: number | null) {
-  return value ? new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value / 100) : ""
-}
-
-function csv(rows: ReportRow[]) {
-  if (!rows.length) return ""
-  const headers = Object.keys(rows[0])
-  const escape = (value: string | number) => `"${String(value ?? "").replaceAll('"', '""')}"`
-  return [headers.join(","), ...rows.map((row) => headers.map((header) => escape(row[header])).join(","))].join("\n")
-}
-
-function pdf(title: string, lines: string[]) {
-  const safe = (value: string) => value.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)")
-  const content = [`BT`, `/F1 18 Tf`, `50 790 Td`, `(${safe(title)}) Tj`, `/F1 10 Tf`, `0 -28 Td`, ...lines.slice(0, 44).map((line) => `(${safe(line)}) Tj 0 -16 Td`), `ET`].join("\n")
-  const objects = [
-    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
-    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
-    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj",
-    "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
-    `5 0 obj << /Length ${Buffer.byteLength(content)} >> stream\n${content}\nendstream endobj`,
-  ]
-  let body = "%PDF-1.4\n"
-  const offsets = [0]
-  for (const object of objects) { offsets.push(Buffer.byteLength(body)); body += `${object}\n` }
-  const xref = Buffer.byteLength(body)
-  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
-  for (const offset of offsets.slice(1)) body += `${String(offset).padStart(10, "0")} 00000 n \n`
-  body += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
-  return Buffer.from(body)
-}
+const querySchema = z.object({
+  report: z.enum(["clients", "projects", "productivity", "finance"]),
+  format: z.enum(["json", "csv", "pdf"]).default("json"),
+  preset: z.enum(["current-month", "previous-month", "quarter", "custom"]).default("current-month"),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  clientId: z.string().cuid().optional(),
+  projectId: z.string().cuid().optional(),
+  status: z.string().trim().max(80).optional(),
+  audience: z.enum(["internal", "client"]).default("internal"),
+  compare: z.enum(["true", "false"]).default("true").transform((value) => value === "true"),
+}).superRefine((value, context) => {
+  if (value.preset === "custom" && (!value.from || !value.to || value.from > value.to)) context.addIssue({ code: "custom", message: "Informe um período válido." })
+})
 
 export async function GET(request: NextRequest) {
-  const userId = await getUserIdFromRequest(request)
-  if (!userId) return unauthorized()
-
-  const limited = await enforceRateLimit(request, "read-heavy", userId)
+  const user = await requireUser(request)
+  if (!user) return unauthorized()
+  const limited = await enforceRateLimit(request, request.nextUrl.searchParams.get("format") === "json" ? "read-heavy" : "export", user.id)
   if (limited) return limited
-  const subscription = await prisma.subscription.findUnique({ where: { userId } })
-  if (!subscription || !hasProAccess(subscription)) return proRequired()
 
   const params = request.nextUrl.searchParams
-  const type = params.get("type") ?? "client"
-  const id = params.get("id")
-  const format = params.get("format") ?? "json"
-
-  if (type === "project") {
-    const projects = await prisma.project.findMany({
-      where: { userId, deletedAt: null, ...(id ? { id } : {}) },
-      include: { client: { select: { name: true } }, tasks: { where: { deletedAt: null } } },
-      orderBy: { createdAt: "desc" },
-    })
-    const rows = projects.map((project) => {
-      const completed = project.tasks.filter((task) => task.completedAt).length
-      return {
-        projeto: project.name,
-        cliente: project.client?.name ?? "",
-        status: project.completedAt ? "Concluído" : project.archivedAt ? "Arquivado" : project.status,
-        prioridade: project.priority,
-        valor: formatMoney(project.projectValueCents),
-        status_comercial: project.commercialStatus ?? "",
-        tarefas: project.tasks.length,
-        concluidas: completed,
-        progresso: project.tasks.length ? `${Math.round((completed / project.tasks.length) * 100)}%` : "0%",
-        prazo: formatDate(project.dueDate),
-      }
-    })
-    return reportResponse(format, "Relatório de projetos", rows)
-  }
-
-  const clients = await prisma.client.findMany({
-    where: { userId, deletedAt: null, ...(id ? { id } : {}) },
-    include: { projects: { where: { deletedAt: null }, include: { tasks: { where: { deletedAt: null } } } } },
-    orderBy: { createdAt: "desc" },
+  const legacyType = params.get("type")
+  const parsed = querySchema.safeParse({
+    report: params.get("report") ?? (legacyType === "project" ? "projects" : "clients"),
+    format: params.get("format") ?? "json",
+    preset: params.get("preset") ?? "current-month",
+    from: params.get("from") || undefined,
+    to: params.get("to") || undefined,
+    clientId: params.get("clientId") ?? (legacyType === "client" ? params.get("id") : null) ?? undefined,
+    projectId: params.get("projectId") ?? (legacyType === "project" ? params.get("id") : null) ?? undefined,
+    status: params.get("status") || undefined,
+    audience: params.get("audience") ?? "internal",
+    compare: params.get("compare") ?? "true",
   })
-  const rows = clients.map((client) => {
-    const tasks = client.projects.flatMap((project) => project.tasks)
-    const completedTasks = tasks.filter((task) => task.completedAt).length
-    const completedProjects = client.projects.filter((project) => project.completedAt).length
-    const value = client.projects.reduce((sum, project) => sum + (project.projectValueCents ?? 0), 0)
-    return {
-      cliente: client.name,
-      empresa: client.company ?? "",
-      email: client.email ?? "",
-      projetos: client.projects.length,
-      projetos_concluidos: completedProjects,
-      tarefas: tasks.length,
-      tarefas_concluidas: completedTasks,
-      valor_total: formatMoney(value),
-      criado_em: formatDate(client.createdAt),
+  if (!parsed.success) return validationError(parsed.error.issues[0]?.message ?? "Filtros inválidos.")
+
+  try {
+    const subscription = await prisma.subscription.findUnique({ where: { userId: user.id } })
+    const pro = Boolean(subscription && hasProAccess(subscription))
+    if (!pro && parsed.data.format !== "json") return forbidden("Exportações estão disponíveis no plano Pro.")
+    const report = await buildReport(user.id, user.name, parsed.data, pro)
+
+    if (parsed.data.format === "csv") return new NextResponse(reportToCsv(report), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${reportFilename(report, "csv")}"`, "Cache-Control": "private, no-store" } })
+    if (parsed.data.format === "pdf") {
+      const buffer = await reportToPdf(report)
+      return new NextResponse(new Uint8Array(buffer), { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${reportFilename(report, "pdf")}"`, "Cache-Control": "private, no-store" } })
     }
-  })
-  return reportResponse(format, "Relatório de clientes", rows)
-}
-
-function reportResponse(format: string, title: string, rows: ReportRow[]) {
-  if (format === "csv") return new NextResponse(csv(rows), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${title.toLowerCase().replaceAll(" ", "-")}.csv"` } })
-  if (format === "pdf") {
-    const lines = rows.flatMap((row, index) => [`${index + 1}. ${Object.values(row).join(" | ")}`])
-    return new NextResponse(pdf(title, lines), { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${title.toLowerCase().replaceAll(" ", "-")}.pdf"` } })
+    return NextResponse.json(report, { headers: { "Cache-Control": "private, no-store" } })
+  } catch (cause) {
+    return apiError(cause, "Não foi possível gerar o relatório.")
   }
-  return NextResponse.json({ title, rows })
 }

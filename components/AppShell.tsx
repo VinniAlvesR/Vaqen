@@ -1,13 +1,16 @@
 "use client"
 
 import { usePathname } from "next/navigation"
+import PublicShell from "@/components/public/PublicShell"
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
-  const fullPageRoutes = pathname === "/" || pathname.startsWith("/auth") || pathname === "/terms" || pathname === "/privacy" || pathname === "/help" || pathname === "/about" || pathname === "/pricing" || pathname === "/billing/success"
+  const fullPageRoutes = pathname === "/" || pathname.startsWith("/auth") || pathname === "/terms" || pathname === "/privacy" || pathname === "/help" || pathname === "/about" || pathname === "/pricing"
+
+  if (fullPageRoutes) return <PublicShell hideFooter={pathname.startsWith("/auth")} mobileEntry={pathname === "/" || pathname === "/auth/login"}>{children}</PublicShell>
 
   return (
-    <main className={`min-h-screen bg-slate-50 transition-[padding] duration-200 dark:bg-slate-950 ${fullPageRoutes ? "" : "pt-16 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-0 md:pl-[var(--sidebar-width,260px)] md:pt-0"}`}>
+    <main className="vq-mobile-app min-h-screen bg-[var(--background)] transition-[padding] duration-200 md:pl-[var(--sidebar-width,260px)]">
       {children}
     </main>
   )

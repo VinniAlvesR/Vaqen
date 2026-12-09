@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getUserIdFromRequest } from "@/services/auth"
 import { prisma } from "@/lib/prisma"
-import { getStripe } from "@/lib/stripe"
+import { openBillingPortal } from "@/lib/billing-portal"
 import { getServerEnv } from "@/lib/env"
 import { unauthorized } from "@/lib/api"
 import { enforceRateLimit } from "@/lib/rate-limit"
@@ -23,11 +23,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: { code: "NO_BILLING_ACCOUNT", message: "Nenhuma assinatura encontrada" } }, { status: 404 })
   }
 
-  const portal = await getStripe().billingPortal.sessions.create({
-    customer: subscription.stripeCustomerId,
-    return_url: `${env.BETTER_AUTH_URL}/settings`,
-  })
-  return NextResponse.json({ url: portal.url })
+  return openBillingPortal(subscription.stripeCustomerId, `${env.BETTER_AUTH_URL}/settings?tab=billing`)
 }
 
 

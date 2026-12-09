@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
   })
 
   await prisma.user.update({ where: { id: userId }, data: { image: blob.url } })
-  await removePreviousAvatar(currentUser.image, env.BLOB_READ_WRITE_TOKEN)
+  await removePreviousAvatar(currentUser.image, userId, env.BLOB_READ_WRITE_TOKEN)
 
   return NextResponse.json({ image: blob.url })
 }
@@ -72,13 +72,13 @@ export async function DELETE(request: NextRequest) {
   if (!currentUser) return unauthorized()
 
   await prisma.user.update({ where: { id: userId }, data: { image: null } })
-  await removePreviousAvatar(currentUser.image, env.BLOB_READ_WRITE_TOKEN)
+  await removePreviousAvatar(currentUser.image, userId, env.BLOB_READ_WRITE_TOKEN)
 
   return NextResponse.json({ success: true })
 }
 
-async function removePreviousAvatar(value: string | null, blobToken?: string) {
-  if (!value || !blobToken || !isVercelBlobUrl(value)) return
+async function removePreviousAvatar(value: string | null, userId: string, blobToken?: string) {
+  if (!value || !blobToken || !isOwnedAvatarUrl(value, userId)) return
   await del(value, { token: blobToken }).catch(() => null)
 }
 
@@ -96,10 +96,12 @@ function hasValidImageSignature(type: string, bytes: Buffer) {
   return false
 }
 
-function isVercelBlobUrl(value: string) {
+function isOwnedAvatarUrl(value: string, userId: string) {
   try {
     const url = new URL(value)
-    return url.protocol === "https:" && url.hostname.endsWith("blob.vercel-storage.com")
+    if (url.protocol !== "https:" || url.username || url.password || url.port || !url.hostname.endsWith(".blob.vercel-storage.com")) return false
+    const [, folder, owner, file, ...extra] = url.pathname.split("/")
+    return folder === "avatars" && owner === encodeURIComponent(userId) && Boolean(file) && !extra.length
   } catch {
     return false
   }

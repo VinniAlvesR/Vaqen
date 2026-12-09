@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
         name: true,
         email: true,
         emailVerified: true,
+        companyName: true,
         createdAt: true,
         updatedAt: true,
         preferences: true,

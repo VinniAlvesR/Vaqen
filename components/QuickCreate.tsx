@@ -2,10 +2,18 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react"
 import { usePathname } from "next/navigation"
+import { Plus } from "lucide-react"
 import { useAuth } from "@/hooks/useAuth"
+import {
+  canUseQuickCreate,
+  getQuickCreateContext,
+  QUICK_CREATE_EVENT,
+  type QuickCreateContext,
+  type QuickCreateEntity,
+} from "@/lib/quick-create-context"
 import { suggestedChecklists } from "@/lib/suggested-checklists"
 
-type Entity = "client" | "project" | "task"
+type Entity = QuickCreateEntity
 type Option = { id: string; name?: string; title?: string }
 type BillingStatus = { proAccess: boolean }
 
@@ -16,7 +24,7 @@ const priorityOptions = ["Baixa", "Média", "Alta", "Urgente"]
 export default function QuickCreate() {
   const { isAuthenticated } = useAuth()
   const pathname = usePathname()
-  const isExternalRoute = pathname === "/" || pathname.startsWith("/auth") || pathname === "/terms" || pathname === "/privacy" || pathname === "/pricing" || pathname === "/settings" || pathname === "/help" || pathname === "/about"
+  const isAvailable = canUseQuickCreate(pathname)
 
   const [open, setOpen] = useState(false)
   const [entity, setEntity] = useState<Entity>("task")
@@ -47,7 +55,26 @@ export default function QuickCreate() {
   const selectedChecklist = useMemo(() => suggestedChecklists.find((item) => item.id === suggestedChecklistId) ?? null, [suggestedChecklistId])
 
   useEffect(() => {
-    if (!open) return
+    function handleOpen(event: Event) {
+      const context = (event as CustomEvent<QuickCreateContext>).detail ?? getQuickCreateContext(pathname)
+      reset()
+      setEntity(context.entity)
+      setParentId(context.parentId ?? "")
+      setOpen(true)
+    }
+
+    window.addEventListener(QUICK_CREATE_EVENT, handleOpen)
+    return () => window.removeEventListener(QUICK_CREATE_EVENT, handleOpen)
+  }, [pathname])
+
+  useEffect(() => {
+    if (isAvailable) return
+    const timer = window.setTimeout(() => setOpen(false), 0)
+    return () => window.clearTimeout(timer)
+  }, [isAvailable])
+
+  useEffect(() => {
+    if (!open || !isAvailable) return
     Promise.all([
       fetch("/api/clients").then((response) => response.ok ? response.json() : []),
       fetch("/api/projects").then((response) => response.ok ? response.json() : []),
@@ -59,7 +86,7 @@ export default function QuickCreate() {
         setBillingStatus(billingData)
       })
       .catch(() => setError("Não foi possível carregar os relacionamentos"))
-  }, [open])
+  }, [isAvailable, open])
 
   function reset() {
     setName("")
@@ -138,17 +165,23 @@ export default function QuickCreate() {
     }
   }
 
-  if (!isAuthenticated || isExternalRoute) return null
+  if (!isAuthenticated || !isAvailable) return null
 
   return (
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
-        className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-4 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-3xl text-white shadow-xl transition hover:bg-indigo-700 md:bottom-8 md:right-8"
-        aria-label="Criar registro"
+        onClick={() => {
+          const context = getQuickCreateContext(pathname)
+          reset()
+          setEntity(context.entity)
+          setParentId(context.parentId ?? "")
+          setOpen(true)
+        }}
+        className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-4 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-white shadow-xl transition hover:bg-indigo-700 md:hidden"
+        aria-label="Criar cliente, projeto ou tarefa"
       >
-        +
+        <Plus className="h-6 w-6" strokeWidth={2.5} aria-hidden="true" />
       </button>
 
       {open ? (

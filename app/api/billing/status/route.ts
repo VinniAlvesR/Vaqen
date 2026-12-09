@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getUserIdFromRequest } from "@/services/auth"
 import { prisma } from "@/lib/prisma"
-import { getPlanUsageSummary, hasProAccess } from "@/lib/plans"
+import { hasProAccess } from "@/lib/plans"
+import { hasEndedScheduledCancellation } from "@/lib/plan-rules"
 import { unauthorized } from "@/lib/api"
 import { enforceRateLimit } from "@/lib/rate-limit"
 
@@ -12,15 +13,14 @@ export async function GET(request: NextRequest) {
   const limited = await enforceRateLimit(request, "billing", userId)
   if (limited) return limited
 
-  const [subscription, usageSummary] = await Promise.all([
-    prisma.subscription.findUnique({ where: { userId } }),
-    getPlanUsageSummary(userId),
-  ])
+  const subscription = await prisma.subscription.findUnique({ where: { userId } })
+  const now = new Date()
+  const cancellationEnded = subscription && hasEndedScheduledCancellation(subscription, now)
 
   const publicSubscription = subscription
     ? {
-        plan: subscription.plan,
-        status: subscription.status,
+        plan: cancellationEnded ? "FREE" : subscription.plan,
+        status: cancellationEnded ? "CANCELED" : subscription.status,
         trialEndsAt: subscription.trialEndsAt,
         currentPeriodEnd: subscription.currentPeriodEnd,
         cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
@@ -30,16 +30,8 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     subscription: publicSubscription,
-    proAccess: subscription ? hasProAccess(subscription) : false,
-    ...usageSummary,
-    monthlyUsage: usageSummary.dailyUsage,
-    monthlyLimits: usageSummary.dailyLimits,
-    usage: {
-      clients: usageSummary.storageUsage.client,
-      projects: usageSummary.storageUsage.project,
-      tasks: usageSummary.storageUsage.task,
-    },
-    limits: usageSummary.storageLimits,
+    proAccess: subscription ? hasProAccess(subscription, now) : false,
+    personalRecords: { unlimited: true },
   })
 }
 

@@ -1,16 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getServerEnv } from "@/lib/env"
+import { isAuthorizedCron } from "@/lib/cron-auth"
 import { prisma } from "@/lib/prisma"
 import { syncSystemNotifications } from "@/services/notifications"
 
 export const runtime = "nodejs"
 
 export async function GET(request: NextRequest) {
-  const env = getServerEnv()
-  const expected = env.CRON_SECRET ? `Bearer ${env.CRON_SECRET}` : null
-  const received = request.headers.get("authorization")
-
-  if (!expected || received !== expected) {
+  if (!isAuthorizedCron(request)) {
     return NextResponse.json({ error: { code: "UNAUTHORIZED", message: "Rotina não autorizada." } }, { status: 401 })
   }
 

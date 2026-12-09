@@ -62,7 +62,10 @@ export default function ProProductivityKit({ projects, onTasksChanged }: { proje
     }
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 0)
+    return () => window.clearTimeout(timer)
+  }, [load])
 
   async function post(body: Record<string, unknown>, successMessage: string) {
     try {

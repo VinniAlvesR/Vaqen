@@ -2,6 +2,8 @@
 
 ## Escopo do Beta
 
+Para promover a versão oficial, siga a [barreira de segurança de produção](security-production-checklist.md#publicação-somente-pelo-ci-com-aprovação). As orientações do Beta abaixo não autorizam publicar diretamente na Vercel.
+
 No Beta, o Vaqen será lançado sem cobrança Stripe ativa e sem Sentry obrigatório. Esses dois pontos ficam para a preparação da versão oficial.
 
 O Beta precisa obrigatoriamente de:
@@ -101,6 +103,13 @@ Para rodar E2E em staging, configure:
 - `E2E_DATABASE_URL`.
 
 Use banco e conta exclusivos de teste. Nunca use produção real com dados de cliente.
+
+### Piloto de projetos empresariais
+
+Aplique as migrações empresariais primeiro em um banco de homologação isolado. A versão anterior da API não filtra projetos por visibilidade. Antes de liberar a criação de projetos restritos, garanta que versões antigas que apontam para esse banco estejam inacessíveis, inclusive URLs de deploy anteriores.
+
+- Com `DATABASE_URL` e `DIRECT_URL` apontando para a homologação, execute `pnpm db:deploy`. Para validar a carga de 50 participantes e 5 mil tarefas, habilite `RUN_COMPANY_INTEGRATION_TESTS=true` e execute `pnpm test:integration tests/integration/company-projects.test.ts`. O teste cria e remove seus próprios dados.
+- Para Playwright, configure `PLAYWRIGHT_BASE_URL` com a origem autorizada de homologação e `E2E_COMPANY_RESTRICTED_PROJECT_PATH` com o caminho relativo de um projeto Restrito. Configure `E2E_COMPANY_PARTICIPANT_EMAIL` e `E2E_COMPANY_PARTICIPANT_PASSWORD` para um participante, e `E2E_COMPANY_VIEWER_EMAIL` e `E2E_COMPANY_VIEWER_PASSWORD` para um membro da mesma empresa fora do projeto. Execute `pnpm test:e2e tests/e2e/company-projects.spec.ts`.
 
 ## Fora do Beta
 

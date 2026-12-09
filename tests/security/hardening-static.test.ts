@@ -1,7 +1,12 @@
 import { existsSync, readFileSync } from "node:fs"
-import { execSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import { describe, expect, it } from "vitest"
 import { normalizeRateLimitPart } from "@/lib/rate-limit"
+
+function scanFiles(paths: string[]) {
+  return execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", ...paths], { encoding: "utf8" })
+    .split("\0").filter(Boolean)
+}
 
 describe("hardening de seguranca", () => {
   it("normaliza identificadores de rate limit sem caracteres perigosos", () => {
@@ -37,9 +42,7 @@ describe("hardening de seguranca", () => {
   })
 
   it("arquivos de frontend não acessam variáveis sensíveis do servidor", () => {
-    const files = execSync("git ls-files app components hooks", { encoding: "utf8" })
-      .trim()
-      .split(/\r?\n/)
+    const files = scanFiles(["app", "components", "hooks"])
       .filter((file) => /\.(ts|tsx)$/.test(file) && !file.startsWith("app/api/") && existsSync(file))
     const forbidden = [
       "DATABASE_URL",
@@ -77,9 +80,7 @@ describe("hardening de seguranca", () => {
     expect(proxy).toContain("pathname === \"/api/health\"")
   })
   it("todas as APIs privadas exigem autenticacao ou segredo proprio", () => {
-    const files = execSync("git ls-files app/api", { encoding: "utf8" })
-      .trim()
-      .split(/\r?\n/)
+    const files = scanFiles(["app/api"])
       .filter((file) => file.endsWith("route.ts") && existsSync(file))
 
     const publicOrExternallyVerified = new Set([
@@ -89,6 +90,7 @@ describe("hardening de seguranca", () => {
       "app/api/billing/webhook/route.ts",
       "app/api/notifications/cron/route.ts",
       "app/api/trash/cron/route.ts",
+      "app/api/finance/recurrences/cron/route.ts",
     ])
 
     const unprotected = []
@@ -107,14 +109,15 @@ describe("hardening de seguranca", () => {
     const webhook = readFileSync("app/api/billing/webhook/route.ts", "utf8")
     const cron = readFileSync("app/api/notifications/cron/route.ts", "utf8")
     const trashCron = readFileSync("app/api/trash/cron/route.ts", "utf8")
+    const financeCron = readFileSync("app/api/finance/recurrences/cron/route.ts", "utf8")
+    const cronGuard = readFileSync("lib/cron-auth.ts", "utf8")
     const config = readFileSync("app/api/config/route.ts", "utf8")
 
     expect(webhook).toContain("constructEvent")
     expect(webhook).toContain("STRIPE_WEBHOOK_SECRET")
-    expect(cron).toContain("CRON_SECRET")
-    expect(cron).toContain("authorization")
-    expect(trashCron).toContain("CRON_SECRET")
-    expect(trashCron).toContain("authorization")
+    for (const source of [cron, trashCron, financeCron]) expect(source).toContain("isAuthorizedCron(request)")
+    expect(cronGuard).toContain("CRON_SECRET")
+    expect(cronGuard).toContain("timingSafeEqual")
     expect(config).not.toContain("GOOGLE_CLIENT_SECRET:")
     expect(config).not.toContain("STRIPE_SECRET_KEY:")
     expect(config).not.toContain("VAPID_PRIVATE_KEY:")
@@ -122,7 +125,7 @@ describe("hardening de seguranca", () => {
   })
   it("proxy protege todas as paginas internas principais", () => {
     const proxy = readFileSync("proxy.ts", "utf8")
-    const protectedPages = ["/dashboard", "/today", "/clients", "/projects", "/tasks", "/trash", "/settings", "/finance", "/reports"]
+    const protectedPages = ["/dashboard", "/today", "/work", "/trash", "/settings", "/finance", "/reports"]
     for (const page of protectedPages) expect(proxy).toContain(`"${page}"`)
     expect(proxy).toContain("callbackURL")
     expect(proxy).toContain("/auth/login")

@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { prisma } from "@/lib/prisma"
 import { apiError, unauthorized } from "@/lib/api"
-import { assertCanCreate, recordPlanCreation } from "@/lib/plans"
 import { hasProAccess } from "@/lib/plan-rules"
 import { getUserIdFromRequest } from "@/services/auth"
 import { logActivity } from "@/services/activity"
@@ -79,7 +78,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
-  const { subscription, proAccess } = await getProState(userId)
+  const { proAccess } = await getProState(userId)
   if (!proAccess) return forbiddenPro()
 
   const db = getProductivityDelegates()
@@ -116,13 +115,9 @@ export async function POST(request: NextRequest) {
       const client = await prisma.client.findFirst({ where: { id: input.clientId, userId, deletedAt: null } })
       if (!client) return NextResponse.json({ error: { code: "INVALID_CLIENT", message: "Cliente inválido" } }, { status: 404 })
       const project = await prisma.$transaction(async (tx) => {
-        await assertCanCreate(userId, "project", tx, subscription)
         const createdProject = await tx.project.create({ data: { userId, clientId: client.id, name: input.name, description: template.description, priority: template.priority, status: "Planejamento", startDate: parseDate(input.startDate), dueDate: parseDate(input.dueDate) } })
-        await recordPlanCreation(userId, "project", tx, subscription)
         for (const title of template.taskTitles) {
-          await assertCanCreate(userId, "task", tx, subscription)
           const task = await tx.task.create({ data: { userId, projectId: createdProject.id, title, priority: template.priority, status: "Pendente", description: "" } })
-          await recordPlanCreation(userId, "task", tx, subscription)
           if (template.checklistItems.length) await tx.checklistItem.createMany({ data: template.checklistItems.map((text, index) => ({ taskId: task.id, text, position: index })) })
         }
         return createdProject
@@ -146,9 +141,7 @@ export async function POST(request: NextRequest) {
       const created = []
       for (const recurring of due) {
         const task = await prisma.$transaction(async (tx) => {
-          await assertCanCreate(userId, "task", tx, subscription)
           const createdTask = await tx.task.create({ data: { userId, projectId: recurring.projectId, title: recurring.title, description: recurring.description ?? "", priority: recurring.priority, status: "Pendente", dueDate: recurring.nextDueDate } })
-          await recordPlanCreation(userId, "task", tx, subscription)
           await tx.recurringTask.update({ where: { id: recurring.id }, data: { lastCreatedAt: new Date(), nextDueDate: nextDueDate(recurring.nextDueDate, recurring.frequency) } })
           return createdTask
         })

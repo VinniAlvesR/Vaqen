@@ -1,15 +1,18 @@
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { apiError, unauthorized } from "@/lib/api"
-import { assertCanCreate, hasProAccess, recordPlanCreation } from "@/lib/plans"
+import { hasProAccess } from "@/lib/plans"
 import { prisma } from "@/lib/prisma"
 import { getSuggestedChecklist } from "@/lib/suggested-checklists"
 import { getUserIdFromRequest } from "@/services/auth"
 import { logActivity } from "@/services/activity"
+import { syncPlanItemForTask } from "@/lib/daily-plan"
+import { enforceRateLimit } from "@/lib/rate-limit"
+import { workId } from "@/lib/work-id"
 
 const taskInput = z.object({
   title: z.string().trim().min(1).max(240),
-  projectId: z.string().cuid().optional().nullable(),
+  projectId: workId.optional().nullable(),
   status: z.string().min(1).max(40).default("Pendente"),
   priority: z.string().min(1).max(40).default("Média"),
   dueDate: z.string().optional().nullable().transform((value) => value ? new Date(`${value}T12:00:00.000Z`) : null),
@@ -58,6 +61,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
+  const limited = await enforceRateLimit(request, "write", userId)
+  if (limited) return limited
   try {
     const input = taskInput.parse(await request.json())
     const suggestedChecklist = input.suggestedChecklistId ? getSuggestedChecklist(input.suggestedChecklistId) : null
@@ -67,7 +72,6 @@ export async function POST(request: NextRequest) {
 
     const task = await prisma.$transaction(async (tx) => {
       const subscription = await tx.subscription.findUnique({ where: { userId } })
-      await assertCanCreate(userId, "task", tx, subscription)
 
       if (suggestedChecklist && (!subscription || !hasProAccess(subscription))) {
         throw new ProFeatureRequiredError()
@@ -86,7 +90,8 @@ export async function POST(request: NextRequest) {
         dueDate: input.dueDate,
         description: input.description,
       }
-      const created = await tx.task.create({ data: { ...taskData, userId, completedAt: input.status === "Concluída" ? new Date() : null } })
+      const last = await tx.task.aggregate({ where: { userId, projectId: input.projectId ?? null }, _max: { position: true } })
+      const created = await tx.task.create({ data: { ...taskData, userId, position: (last._max.position ?? 0) + 1000, completedAt: input.status === "Concluída" ? new Date() : null } })
 
       if (suggestedChecklist) {
         await tx.checklistItem.createMany({
@@ -94,7 +99,6 @@ export async function POST(request: NextRequest) {
         })
       }
 
-      await recordPlanCreation(userId, "task", tx, subscription)
       return created
     })
 
@@ -131,7 +135,14 @@ export async function PUT(request: NextRequest) {
     dueDate: input.data.dueDate,
     description: input.data.description,
   }
-  const task = await prisma.task.update({ where: { id: current.id }, data: { ...taskData, completedAt: input.data.status === "Concluída" ? current.completedAt ?? new Date() : null } })
+  const completedAt = input.data.status.includes("Conclu") ? current.completedAt ?? new Date() : null
+  const task = await prisma.$transaction(async (tx) => {
+    const moved = current.projectId !== input.data.projectId
+    const last = moved ? await tx.task.aggregate({ where: { userId, projectId: input.data.projectId ?? null }, _max: { position: true } }) : null
+    const updated = await tx.task.update({ where: { id: current.id }, data: { ...taskData, ...(last ? { position: (last._max.position ?? 0) + 1000 } : {}), completedAt } })
+    await syncPlanItemForTask(tx, userId, current.id, completedAt)
+    return updated
+  })
   await logActivity(userId, "task", task.id, "updated", `Tarefa ${task.title} atualizada`)
   return NextResponse.json(task)
 }

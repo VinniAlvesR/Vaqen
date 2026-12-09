@@ -5,6 +5,7 @@ import { apiError, unauthorized } from "@/lib/api"
 import { addMonths, parseDateInput, financeDelegatesAvailable, migrationRequired, proFeatureRequired, requireFinanceAccess } from "@/lib/finance"
 import { getUserIdFromRequest } from "@/services/auth"
 import { logActivity } from "@/services/activity"
+import { enforceRateLimit } from "@/lib/rate-limit"
 
 const inputSchema = z.object({
   totalAmountCents: z.number().int().min(1).max(999999999),
@@ -16,6 +17,8 @@ const inputSchema = z.object({
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
+  const limited = await enforceRateLimit(request, "write", userId)
+  if (limited) return limited
   if (!await requireFinanceAccess(userId)) return proFeatureRequired()
   if (!financeDelegatesAvailable()) return migrationRequired()
 
