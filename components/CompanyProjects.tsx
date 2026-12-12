@@ -1,6 +1,7 @@
 "use client"
 
 import { companyRecordsChanged, Completion, RecordActions } from "@/components/CompanyActions"
+import { ChevronRight } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useCallback, useDeferredValue, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
@@ -350,6 +351,7 @@ function CompanySearch({ initial }: { initial: string }) {
 }
 
 function ClientProjects({ client, slug, base, archived, revision }: { client: Entry; slug: string; base: string; archived: boolean; revision: number }) {
+  const mobile = useMobileViewport()
   const [open, setOpen] = useState(false)
   const [retry, setRetry] = useState(0)
   const params = useSearchParams()
@@ -357,21 +359,35 @@ function ClientProjects({ client, slug, base, archived, revision }: { client: En
   detailParams.set("client", client.id)
   const url = endpoint(`${base}/work`, { parentId: client.id, lifecycle: params.get("lifecycle") ?? (archived ? "all" : "active") })
   const page = usePages(open ? url : null, appendRecords, revision + retry)
+  const href = `?${detailParams}`
+  const label = client.name + (client.archivedAt ? " · Arquivado" : "")
+  const projects = open && <div className="space-y-3 px-3 pb-3">
+    <div className="flex items-center justify-between gap-3">
+      <Link className="min-w-0 break-words text-sm underline" href={href} scroll={false}>Ver cliente e criar projeto</Link>
+      {!mobile && client.canManage && <RecordActions item={client}/>}
+    </div>
+    <ReadState loading={page.loading} error={page.error} retry={() => setRetry((state) => state + 1)} />
+    {page.data && <>
+      {page.data.records.length === 0 && <p className="text-sm text-[var(--muted)]">Nenhum projeto disponível.</p>}
+      <ul className="space-y-2">{page.data.records.map((item) => <ProjectListItem key={item.id} item={item} slug={slug} />)}</ul>
+      <LoadMore enabled={Boolean(page.data.nextCursor)} loading={page.loadingMore} onClick={page.loadMore} />
+    </>}
+  </div>
+  if (mobile) return <li className="vq-company-row vq-company-client-row">
+    <div className="flex items-center gap-2 py-1">
+      <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-1 text-left font-medium"
+        aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <ChevronRight size={16} aria-hidden="true" className={open ? "shrink-0 rotate-90" : "shrink-0"}/>
+        <span className="min-w-0 wrap-anywhere">{label}</span>
+      </button>
+      <RecordActions item={client} clientLink={{ href, canManage: client.canManage === true }}/>
+    </div>
+    {projects}
+  </li>
   return <li className="vq-company-row vq-company-client-row rounded-lg border border-[var(--border)]">
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer break-words px-3 py-2 font-medium">{client.name}{client.archivedAt && " · Arquivado"}</summary>
-      {open && <div className="space-y-3 px-3 pb-3">
-        <div className="space-y-3 md:flex md:items-center md:justify-between md:gap-3 md:space-y-0">
-          <Link className="min-w-0 break-words text-sm underline" href={`?${detailParams}`} scroll={false}>Ver cliente e criar projeto</Link>
-          {client.canManage && <RecordActions item={client}/>}
-        </div>
-        <ReadState loading={page.loading} error={page.error} retry={() => setRetry((state) => state + 1)} />
-        {page.data && <>
-          {page.data.records.length === 0 && <p className="text-sm text-[var(--muted)]">Nenhum projeto disponível.</p>}
-          <ul className="space-y-2">{page.data.records.map((item) => <ProjectListItem key={item.id} item={item} slug={slug} />)}</ul>
-          <LoadMore enabled={Boolean(page.data.nextCursor)} loading={page.loadingMore} onClick={page.loadMore} />
-        </>}
-      </div>}
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer break-words px-3 py-2 font-medium">{label}</summary>
+      {projects}
     </details>
   </li>
 }

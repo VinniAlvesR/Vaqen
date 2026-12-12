@@ -114,7 +114,11 @@ export function Completion({ item }: { item: RecordRef }) {
   </button>
 }
 
-export function RecordActions({ item, primary = false }: { item: RecordRef; primary?: boolean }) {
+export function RecordActions({ item, primary = false, clientLink }: {
+  item: RecordRef
+  primary?: boolean
+  clientLink?: { href: string; canManage: boolean }
+}) {
   const actions = useContext(Context)
   const mobile = useMobileViewport()
   const [open, setOpen] = useState(false)
@@ -135,8 +139,15 @@ export function RecordActions({ item, primary = false }: { item: RecordRef; prim
   return <div className="flex shrink-0 items-center gap-2">
     {primary && project && !item.archivedAt && <button type="button" className="vq-btn-secondary" disabled={actions.busy} onClick={() => actions.run(item, "completion")}>{completeLabel}</button>}
     {mobile ? <>
-      <button type="button" className="vq-mobile-icon-button" aria-label={"Ações de " + item.name} onClick={event => { rememberMobilePanelTrigger(event.currentTarget); setOpen(true) }}><Ellipsis size={18}/></button>
-      <MobileSheet title={item.name} open={open} close={() => setOpen(false)} lazy touchDismiss>{options}</MobileSheet>
+      <button type="button" className={clientLink ? "vq-mobile-icon-button border border-[var(--border)] bg-[var(--surface)]" : "vq-mobile-icon-button"}
+        aria-label={"Ações de " + item.name} aria-haspopup="dialog" aria-expanded={open}
+        onClick={event => { rememberMobilePanelTrigger(event.currentTarget); setOpen(true) }}>
+        <Ellipsis size={clientLink ? 22 : 18} aria-hidden="true"/>
+      </button>
+      <MobileSheet title={item.name} open={open} close={() => setOpen(false)} lazy touchDismiss>
+        {clientLink && <a className="vq-mobile-menu-row" href={clientLink.href} data-vq-preserve-scroll>Ver cliente</a>}
+        {(!clientLink || clientLink.canManage) && options}
+      </MobileSheet>
     </> : <ContextMenu>{options}</ContextMenu>}
   </div>
 }

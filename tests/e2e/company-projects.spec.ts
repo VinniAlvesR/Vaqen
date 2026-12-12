@@ -115,6 +115,70 @@ test("membro fora da equipe não abre um projeto restrito por link direto", asyn
   await expect(page.getByRole("navigation", { name: "Áreas do projeto" })).toHaveCount(0)
 })
 
+test("menu do cliente no celular independe dos projetos e respeita as permissões", async ({ page, isMobile, baseURL }) => {
+  const email = process.env.E2E_SETTINGS_EMAIL
+  const password = process.env.E2E_SETTINGS_PASSWORD
+  test.skip(!isMobile || !email || !password || !baseURL, "Requer celular e conta de homologação")
+  test.setTimeout(120000)
+  const base = "/companies/empresa-layout-teste"
+  const name = "Cliente com nome longo para testar a tela do celular"
+  const client = { id: "cliente-teste", type: "CLIENT", name, version: 0, archivedAt: null }
+  let canManage = true
+  await page.route(`**/api${base}/clients?**`, route => route.fulfill({ json: {
+    organization: { name: "Empresa de teste" }, role: canManage ? "OWNER" : "MEMBER",
+    access: { mode: "active" }, records: [{ ...client, canManage }], nextCursor: null,
+  } }))
+  await page.route(`**/api${base}/work?**`, route => route.fulfill({ json: { records: [], nextCursor: null } }))
+  await page.route(`**/api${base}/records/cliente-teste*`, route => route.fulfill({ json: {
+    record: client, canEdit: false, canManage: false, children: [], nextCursor: null,
+  } }))
+  const auth = await page.request.post("/api/auth/sign-in/email", {
+    headers: { origin: new URL(baseURL!).origin }, data: { email, password }, timeout: 60000,
+  })
+  expect(auth.status()).toBe(200)
+  await page.goto(base + "/clients", { timeout: 90000 })
+  const menu = page.getByRole("button", { name: "Ações de " + name })
+  const expand = page.getByRole("button", { name, exact: true })
+  const sheet = page.getByRole("dialog", { name })
+  for (const width of [320, 360, 390, 430]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect(menu).toBeVisible({ timeout: 30000 })
+    const box = await menu.boundingBox()
+    expect(box!.width).toBeGreaterThanOrEqual(44)
+    expect(box!.height).toBeGreaterThanOrEqual(44)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1)
+  }
+  await page.setViewportSize({ width: 360, height: 800 })
+  await menu.tap()
+  await expect(sheet.getByText("Arquivar", { exact: true })).toBeVisible()
+  await expect(sheet.getByText("Mover para a lixeira")).toBeVisible()
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await expect(expand).toHaveAttribute("aria-expanded", "false")
+  await expand.tap()
+  await expect(page.getByText("Nenhum projeto disponível.")).toBeVisible()
+  await menu.tap()
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole("button", { name: "Fechar" }).tap()
+  await expect(sheet).toBeHidden()
+  await expect(expand).toHaveAttribute("aria-expanded", "true")
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const desktopRow = page.locator("li.vq-company-client-row")
+  await expect(desktopRow.locator("details > summary").first()).toHaveText(name)
+  await expect(desktopRow.getByText("Ver cliente e criar projeto")).toBeVisible()
+  await expect(menu).toHaveCount(0)
+  await page.setViewportSize({ width: 360, height: 800 })
+  canManage = false
+  await page.reload()
+  await menu.tap()
+  await expect(sheet.getByRole("link", { name: "Ver cliente" })).toBeVisible()
+  await expect(sheet.getByText(/Arquivar|Mover para a lixeira/)).toHaveCount(0)
+  await sheet.getByRole("link", { name: "Ver cliente" }).tap()
+  await expect(page).toHaveURL(/client=cliente-teste/, { timeout: 30000 })
+  await expect(page.getByRole("heading", { name })).toBeVisible({ timeout: 30000 })
+})
+
 test("visão geral do projeto ocupa menos espaço no mobile", async ({ page, isMobile, baseURL }) => {
   const email = process.env.E2E_SETTINGS_EMAIL
   const password = process.env.E2E_SETTINGS_PASSWORD
