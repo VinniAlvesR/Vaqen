@@ -20,7 +20,15 @@ export function getRecentItems(): RecentItem[] {
   if (typeof window === "undefined") return []
   try {
     const value = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]")
-    return Array.isArray(value) ? value : []
+    if (!Array.isArray(value)) return []
+    return value.map((item: RecentItem) => ({
+      ...item,
+      href: item.type === "client"
+        ? `/work?entity=client&id=${item.id}`
+        : item.type === "project"
+          ? `/work?entity=project&id=${item.id}`
+          : `/work?entity=task&id=${item.id}`,
+    }))
   } catch {
     return []
   }

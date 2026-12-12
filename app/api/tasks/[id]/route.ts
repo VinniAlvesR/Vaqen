@@ -12,7 +12,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     include: {
       project: { include: { client: { select: { name: true } } } },
       checklist: { orderBy: [{ position: "asc" }, { createdAt: "asc" }] },
-      subtasks: { orderBy: { createdAt: "asc" } },
+      subtasks: { orderBy: [{ position: "asc" }, { createdAt: "asc" }] },
       comments: { include: { user: { select: { name: true } } }, orderBy: { createdAt: "desc" } },
     },
   })
