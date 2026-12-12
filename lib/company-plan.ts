@@ -50,7 +50,7 @@ export async function lockCompanyOwners(tx: Tx, ownerIds: string[]) {
 
 export async function lockCompanyForEdits(tx: Tx, by: { slug: string } | { id: string }) {
   const where = "slug" in by ? Prisma.sql`slug = ${by.slug}` : Prisma.sql`id = ${by.id}`
-  const [company] = await tx.$queryRaw<Array<{ id: string; ownerId: string }>>`SELECT id, "ownerId" FROM "Organization" WHERE ${where} FOR SHARE`
+  const [company] = await tx.$queryRaw<Array<{ id: string; ownerId: string }>>`SELECT id, "ownerId" FROM "Organization" WHERE ${where} AND "deletedAt" IS NULL FOR SHARE`
   return company
 }
 

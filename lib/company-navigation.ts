@@ -3,6 +3,7 @@ export const companySections = [
   { segment: "clients", label: "Clientes", icon: "clients" },
   { segment: "projects", label: "Projetos", icon: "projects" },
   { segment: "queue", label: "Minha fila", icon: "tasks" },
+  { segment: "trash", label: "Lixeira", icon: "trash" },
   { segment: "team", label: "Equipe", icon: "user" },
   { segment: "settings", label: "Configurações", icon: "settings" },
 ] as const

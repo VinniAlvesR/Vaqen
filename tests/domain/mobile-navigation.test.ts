@@ -22,5 +22,7 @@ describe("navegação mobile", () => {
     expect(nav.current).toBe("dashboard")
     expect(mobileNavigation("/companies/acme/queue").current).toBe("today")
     expect(mobileNavigation("/companies/acme/support/terms").current).toBe("more")
+    expect(mobileNavigation("/companies/acme/trash")).toMatchObject({ company: "/companies/acme", current: "more" })
+    expect(mobileNavigation("/trash").company).toBeNull()
   })
 })

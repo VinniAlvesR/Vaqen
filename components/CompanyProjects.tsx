@@ -1,5 +1,6 @@
 "use client"
 
+import { companyRecordsChanged, Completion, RecordActions } from "@/components/CompanyActions"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useCallback, useDeferredValue, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
@@ -21,6 +22,8 @@ type Person = { userId: string; role: CompanyRole | ProjectRole; user: { name: s
 type Phase = { id: string; name: string; position: number; dueDate: string | null }
 type Milestone = { id: string; name: string; dueDate: string; phaseId: string | null; completedAt: string | null }
 type Entry = {
+  canManage?: boolean
+  progress?: { total: number; completed: number }
   id: string
   type: EntryType
   name: string
@@ -140,6 +143,18 @@ function usePages<T extends Cursor>(
   url: string | null, merge: (current: T, incoming: T) => T, revision = 0, recheckOnFocus = false,
 ) {
   const key = `${url}:${revision}`
+  const [change, setChange] = useState(0)
+  const pagesLoaded = useRef({ key: "", count: 1 })
+  const mergeRef = useRef(merge)
+  useEffect(() => { mergeRef.current = merge }, [merge])
+  useEffect(() => {
+    if (!url) return
+    const listener = (event: Event) => {
+      if (url.startsWith((event as CustomEvent<string>).detail + "/")) setChange(value => value + 1)
+    }
+    window.addEventListener(companyRecordsChanged, listener)
+    return () => window.removeEventListener(companyRecordsChanged, listener)
+  }, [url])
   const [state, setState] = useState<{ key: string; data: T | null; error: string; loadingMore: boolean }>()
   const active = useRef<{ controller: AbortController; key: string; pending: boolean } | null>(null)
 
@@ -148,7 +163,13 @@ function usePages<T extends Cursor>(
     const current = { controller: new AbortController(), key, pending: false }
     active.current = current
     let checking = true
-    void request<T>(url, { signal: current.controller.signal }).then((data) => {
+    if (pagesLoaded.current.key !== key) pagesLoaded.current = { key, count: 1 }
+    void request<T>(url, { signal: current.controller.signal }).then(async (first) => {
+      let data = first
+      for (let i = 1; i < pagesLoaded.current.count && data.nextCursor && !current.controller.signal.aborted; i++) {
+        const next = await request<T>(url + (url.includes("?") ? "&" : "?") + "cursor=" + encodeURIComponent(data.nextCursor), { signal: current.controller.signal })
+        data = mergeRef.current(data, next)
+      }
       if (!current.controller.signal.aborted) setState({ key, data, error: "", loadingMore: false })
     }).catch((cause) => {
       if (!current.controller.signal.aborted) setState({ key, data: null, error: message(cause), loadingMore: false })
@@ -180,7 +201,7 @@ function usePages<T extends Cursor>(
       if (active.current === current) active.current = null
       if (recheckOnFocus) window.removeEventListener("focus", checkAccess)
     }
-  }, [url, key, recheckOnFocus])
+  }, [url, key, recheckOnFocus, change])
 
   const current = state?.key === key ? state : null
   const nextCursor = current?.data?.nextCursor
@@ -192,6 +213,7 @@ function usePages<T extends Cursor>(
     try {
       const next = await request<T>(`${url}${url.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(nextCursor)}`, { signal: job.controller.signal })
       if (!job.controller.signal.aborted) {
+        pagesLoaded.current.count++
         setState((previous) => previous?.key === key && previous.data ? { ...previous, data: merge(previous.data, next), loadingMore: false } : previous)
       }
     } catch (error) {
@@ -293,10 +315,38 @@ export function CompanyNav({ slug }: { slug: string }) {
 }
 
 function ProjectListItem({ item, slug }: { item: Entry; slug: string }) {
-  return <li className="vq-company-row space-y-1 rounded-lg border border-[var(--border)] p-3">
-    <Link className="break-words font-medium underline" href={`/companies/${slug}/projects/${item.id}`}>{item.name}</Link>
-    <p className="text-sm text-[var(--muted)]">{visibilityLabel[item.visibility]}{item.archivedAt && " · Arquivado"}</p>
+  return <li className="vq-company-row vq-company-project-row flex min-w-0 items-center gap-2 rounded-lg border border-[var(--border)] p-3">
+    <Link className="min-w-0 flex-1 break-words font-medium" href={`/companies/${slug}/projects/${item.id}`}>
+      <span className="vq-company-project-name">{item.name}</span>
+      <span className="mt-1 block text-sm font-normal text-[var(--muted)]">
+        {visibilityLabel[item.visibility]} · {item.archivedAt ? "Arquivado" : item.completedAt ? "Concluído" : "Ativo"}
+        {item.dueDate && " · " + displayDate(item.dueDate)}
+      </span>
+      {item.progress && <span className="mt-1 flex items-center gap-2 text-xs text-[var(--muted)]">
+        <progress className="h-1.5 w-20 max-w-[35%] accent-[var(--brand)]" aria-label="Progresso" value={item.progress.completed} max={item.progress.total || 1}/>
+        {item.progress.completed} de {item.progress.total} tarefas
+      </span>}
+    </Link>
+    {item.canManage && <RecordActions item={item}/>}
   </li>
+}
+
+function CompanySearch({ initial }: { initial: string }) {
+  const mobile = useMobileViewport()
+  const timeout = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timeout.current), [])
+  return <input type="search" className={field} name="q" defaultValue={initial} maxLength={120}
+    onChange={event => {
+      const query = event.currentTarget.value.trim()
+      window.clearTimeout(timeout.current)
+      if (mobile) return
+      timeout.current = window.setTimeout(() => {
+        const url = new URL(window.location.href)
+        if (query) url.searchParams.set("q", query)
+        else url.searchParams.delete("q")
+        window.history.replaceState(null, "", url.pathname + url.search)
+      }, 320)
+    }}/>
 }
 
 function ClientProjects({ client, slug, base, archived, revision }: { client: Entry; slug: string; base: string; archived: boolean; revision: number }) {
@@ -305,13 +355,16 @@ function ClientProjects({ client, slug, base, archived, revision }: { client: En
   const params = useSearchParams()
   const detailParams = new URLSearchParams(params.toString())
   detailParams.set("client", client.id)
-  const url = endpoint(`${base}/work`, { parentId: client.id, archived: archived ? "true" : null })
+  const url = endpoint(`${base}/work`, { parentId: client.id, lifecycle: params.get("lifecycle") ?? (archived ? "all" : "active") })
   const page = usePages(open ? url : null, appendRecords, revision + retry)
   return <li className="vq-company-row vq-company-client-row rounded-lg border border-[var(--border)]">
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer break-words px-3 py-2 font-medium">{client.name}{client.archivedAt && " · Arquivado"}</summary>
       {open && <div className="space-y-3 px-3 pb-3">
-        <Link className="text-sm underline" href={`?${detailParams}`} scroll={false}>Ver cliente e criar projeto</Link>
+        <div className="space-y-3 md:flex md:items-center md:justify-between md:gap-3 md:space-y-0">
+          <Link className="min-w-0 break-words text-sm underline" href={`?${detailParams}`} scroll={false}>Ver cliente e criar projeto</Link>
+          {client.canManage && <RecordActions item={client}/>}
+        </div>
         <ReadState loading={page.loading} error={page.error} retry={() => setRetry((state) => state + 1)} />
         {page.data && <>
           {page.data.records.length === 0 && <p className="text-sm text-[var(--muted)]">Nenhum projeto disponível.</p>}
@@ -352,7 +405,7 @@ function ClientDetails({ slug, base, id, revision, submit }: { slug: string; bas
   const params = useSearchParams()
   const close = new URLSearchParams(params.toString())
   close.delete("client")
-  const page = usePages(endpoint(`${base}/records/${encodeURIComponent(id)}`, { archived: params.get("archived") }), appendChildren, revision + retry)
+  const page = usePages(endpoint(`${base}/records/${encodeURIComponent(id)}`, { lifecycle: params.get("lifecycle"), archived: params.get("archived") }), appendChildren, revision + retry)
   const details = page.data
   if (!details) return <ReadState loading={page.loading} error={page.error} retry={() => setRetry((state) => state + 1)} />
   if (details.record.type !== "CLIENT") return <p>Cliente não encontrado neste espaço.</p>
@@ -363,7 +416,7 @@ function ClientDetails({ slug, base, id, revision, submit }: { slug: string; bas
       <Link className="vq-btn-secondary" href={close.size ? `${pathname}?${close}` : pathname} scroll={false}>Fechar cliente</Link>
     </header>
     <RecordForm key={`${client.id}/${client.version}`} entry={client} canEdit={details.canEdit} canManage={details.canManage} submit={submit} />
-    {details.canManage && <ArchiveButton entry={client} submit={submit} />}
+    {details.canManage && <RecordActions item={client}/>}
     {details.canEdit && !client.archivedAt && <MobileDisclosure title="Novo projeto neste cliente"><ProjectCreate slug={slug} parentId={client.id} submit={submit} /></MobileDisclosure>}
     <ul className="space-y-2">{details.children.map((item) => <ProjectListItem key={item.id} item={item} slug={slug} />)}</ul>
     <ErrorMessage error={page.error} />
@@ -393,11 +446,12 @@ function CompanyDirectory({ slug, view }: { slug: string; view: "work" | "client
   const pathname = usePathname()
   const params = useSearchParams()
   const search = params.get("q") ?? ""
-  const archived = params.get("archived") === "true"
+  const lifecycle = params.get("lifecycle") ?? (params.get("archived") === "true" ? "all" : "active")
+  const archived = lifecycle === "all" || lifecycle === "archived"
   const clientId = params.get("client")
   const legacyId = clientId ? null : params.get("item")
   const actions = useActions(base)
-  const page = usePages(endpoint(`${base}/${view}`, { q: search, archived: archived ? "true" : null }), appendRecords, actions.revision, true)
+  const page = usePages(endpoint(`${base}/${view}`, { q: search, lifecycle }), appendRecords, actions.revision, true)
   const canWrite = Boolean(page.data && page.data.access?.mode !== "read-only")
   const tools = page.data ? <div className="flex flex-wrap gap-2"><WorkTransfer company={slug} space={page.data.organization.name} q={search} parent={{ project: clientId ?? undefined }} allowImport={canWrite} />{canWrite && <WorkReuse company={slug} parent={{ project: clientId ?? undefined }} />}</div> : null
   const createForms = <>
@@ -405,7 +459,7 @@ function CompanyDirectory({ slug, view }: { slug: string; view: "work" | "client
       const result = await actions.submit({ action: "add", type: "CLIENT", parentId: null, name })
       if (result?.id) {
         setCreateOpen(false)
-        router.push(endpoint(pathname, { client: result.id, q: search, archived: archived ? "true" : null }))
+        router.push(endpoint(pathname, { client: result.id, q: search, lifecycle }))
       }
       return result
     }} />}
@@ -436,14 +490,17 @@ function CompanyDirectory({ slug, view }: { slug: string; view: "work" | "client
       <div className={mobile && clientId ? "hidden" : mobile ? "min-w-0 space-y-3" : surface}>
         <h2 className={mobile ? "sr-only" : "text-xl font-semibold"}>{view === "clients" ? "Clientes" : view === "projects" ? "Projetos" : "Clientes e projetos"}</h2>
         {!mobile && view === "projects" && <Link href={`/companies/${slug}/clients`} className="text-sm underline">Para criar um projeto vinculado, abra o cliente.</Link>}
-        <ResponsiveFilters title="Busca e filtros" closeOnSubmit><form key={`${search}/${archived}`} className="space-y-3" onSubmit={(event) => {
+        <ResponsiveFilters title="Busca e filtros" closeOnSubmit><form key={lifecycle} className="space-y-3" onSubmit={(event) => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)
-          const href = endpoint(pathname, { q: value(form, "q").trim(), archived: form.has("archived") ? "true" : null, client: clientId })
+          const href = endpoint(pathname, { q: value(form, "q").trim(), lifecycle: value(form, "lifecycle"), client: clientId })
           afterMobilePanelClose(() => router.push(href, { scroll: false }))
         }}>
-          <label className="grid gap-1 text-sm">Buscar pelo nome<input className={field} name="q" defaultValue={search} maxLength={120} /></label>
-          <label className="flex items-center gap-2 text-sm"><input name="archived" type="checkbox" defaultChecked={archived} /> Incluir arquivados</label>
+          <label className="grid gap-1 text-sm">Buscar pelo nome<CompanySearch initial={search}/></label>
+          <label className="grid gap-1 text-sm">Situação<select name="lifecycle" className={field} defaultValue={lifecycle}>
+            <option value="active">Ativos</option>{view !== "clients" && <option value="completed">Concluídos</option>}
+            <option value="archived">Arquivados</option><option value="all">Todos</option>
+          </select></label>
           <button className="vq-btn-secondary">Aplicar filtros</button>
         </form></ResponsiveFilters>
         {!page.data && <ReadState loading={page.loading} error={page.error} retry={actions.refresh} />}
@@ -484,6 +541,10 @@ type Queue = Cursor & CompanySpace & {
     name: string
     dueDate: string | null
     responsibility: "ASSIGNEE" | "COLLABORATOR"
+    version: number
+    canEdit: boolean
+    canManage: boolean
+    completedAt: string | null
     project: { id: string; name: string } | null
   }[]
 }
@@ -562,13 +623,13 @@ export function CompanyQueue({ slug, workList = false }: { slug: string; workLis
       <ResponsiveFilters title="Busca e filtros" closeOnSubmit><nav className="flex flex-wrap gap-2" aria-label="Prazo da tarefa">
         {queueBuckets.map(([key, label]) => <Link key={key} href={endpoint(pathname, { bucket: key, status, q })} scroll={false} data-vq-preserve-scroll aria-current={bucket === key ? "page" : undefined} className={bucket === key ? "vq-btn-primary" : "vq-btn-secondary"}>{label}</Link>)}
       </nav>
-      <form key={`${bucket}/${status}/${q}`} className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+      <form key={`${bucket}/${status}`} className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
         event.preventDefault()
         const form = new FormData(event.currentTarget)
         const href = endpoint(pathname, { bucket, q: value(form, "q").trim(), status: value(form, "status") })
         afterMobilePanelClose(() => router.push(href, { scroll: false }))
       }}>
-        <label className="grid min-w-0 flex-1 gap-1">Buscar tarefa<input className={field} name="q" maxLength={120} defaultValue={q} /></label>
+        <label className="grid min-w-0 flex-1 gap-1">Buscar tarefa<CompanySearch initial={q}/></label>
         <label className="grid gap-1">Situação<select className={field} name="status" defaultValue={status}><option value="open">Abertas</option><option value="completed">Concluídas</option></select></label>
         <button className="vq-btn-secondary">Aplicar filtros</button>
       </form></ResponsiveFilters>
@@ -576,9 +637,13 @@ export function CompanyQueue({ slug, workList = false }: { slug: string; workLis
       {page.data && <>
         {!page.data.items.length && <p>Nenhuma tarefa nesta categoria.</p>}
         <ul className="space-y-2">
-          {page.data.items.map((task) => task.project && <li key={task.id} className="vq-company-row rounded-lg border border-[var(--border)] p-3">
+          {page.data.items.map((task) => task.project && <li key={task.id} className="vq-company-row flex min-w-0 items-center gap-2 rounded-lg border border-[var(--border)] p-2">
+            {task.canEdit && <Completion item={{ ...task, type: "TASK" }}/>}
+            <div className="min-w-0 flex-1">
             <Link className="break-words font-medium underline" href={endpoint(`/companies/${slug}/projects/${task.project.id}`, { tab: "tasks", item: task.id })}>{task.name}</Link>
             <p className="break-words text-sm text-[var(--muted)]">{task.project.name} · {task.responsibility === "ASSIGNEE" ? "Responsável principal" : "Colaborador"}{task.dueDate && ` · ${displayDate(task.dueDate)}`}</p>
+            </div>
+            {task.canManage && <RecordActions item={{ ...task, type: "TASK" }}/>}
           </li>)}
         </ul>
         <LoadMore enabled={Boolean(page.data.nextCursor)} loading={page.loadingMore} onClick={page.loadMore} />
@@ -604,12 +669,6 @@ function LegacyWorkLink({ slug, base, item }: { slug: string; base: string; item
   }, [record, router, slug])
   if (record && !["CLIENT", "PROJECT", "TASK"].includes(record.type)) return <p role="status">Abra este item a partir da tarefa principal.</p>
   return <ReadState loading={page.loading} error={page.error} retry={() => setRetry((value) => value + 1)} />
-}
-
-function ArchiveButton({ entry, submit }: { entry: Entry; submit: Submit }) {
-  return <button type="button" className="vq-btn-secondary" onClick={() => submit({ action: "edit", id: entry.id, version: entry.version, changes: { archived: !entry.archivedAt } })}>
-    {entry.archivedAt ? "Restaurar" : "Arquivar"}
-  </button>
 }
 
 function PeoplePicker({ url, revision, selected, onChange, label, excluded = [] }: {
@@ -799,7 +858,7 @@ function MilestoneEditor({ projectId, milestone, phases, submit }: { projectId: 
 
 function ProjectOverview({ data, submit, slug }: { data: ProjectData; submit: Submit; slug: string }) {
   const { project, summary, phases, milestones } = data
-  const canManage = data.canManage && !project.archivedAt
+  const canManage = data.canManage && !project.archivedAt && !project.completedAt
   const byPhase = new Map(summary?.byPhase.map((progress) => [progress.phaseId, progress]))
   const orderedPhases = [...phases].sort((first, second) => first.position - second.position || first.id.localeCompare(second.id))
   const orderedMilestones = [...milestones].sort((first, second) =>
@@ -812,8 +871,12 @@ function ProjectOverview({ data, submit, slug }: { data: ProjectData; submit: Su
     { label: "Abertas sem responsável", value: String(summary.unassigned) },
   ] : []
 
-  return <div className="space-y-4">
+  return <div className="vq-company-project-overview space-y-3 md:space-y-4">
     {summary && <MobileSummary title="Progresso do projeto" items={progress} />}
+    <div className="vq-company-project-status flex flex-wrap items-center justify-between gap-2">
+      <span className="text-sm font-medium">{project.archivedAt ? "Arquivado" : project.completedAt ? "Projeto concluído" : "Projeto ativo"}</span>
+      {data.canManage && <RecordActions item={project} primary/>}
+    </div>
     {summary && <section className={`hidden md:block ${surface}`}>
       <h2 className="text-xl font-semibold">Progresso do projeto</h2>
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -825,11 +888,10 @@ function ProjectOverview({ data, submit, slug }: { data: ProjectData; submit: Su
     </section>}
     <section className={surface}>
       <h2 className="text-xl font-semibold">Dados do projeto</h2>
-      {data.access?.mode !== "read-only" && <WorkReuse company={slug} source={{ id: project.id, entity: "project", name: project.name, description: project.description }} canPublish={data.canManage} />}
+      {data.access?.mode !== "read-only" && <WorkReuse className="vq-company-project-reuse" company={slug} source={{ id: project.id, entity: "project", name: project.name, description: project.description }} canPublish={data.canManage} />}
       <p className="text-sm">Visibilidade: {visibilityLabel[project.visibility]}</p>
       <p className="text-sm">Liderança: {data.lead?.name ?? "Sem líder definido"}</p>
-      <RecordForm key={`${project.id}/${project.version}`} entry={project} canEdit={data.canManage} canManage={data.canManage} submit={submit} />
-      {data.canManage && <ArchiveButton entry={project} submit={submit} />}
+      <RecordForm key={`${project.id}/${project.version}`} entry={project} canEdit={canManage} canManage={data.canManage} submit={submit} />
     </section>
     <section className={surface}>
       <h2 className="text-xl font-semibold">Etapas</h2>
@@ -866,7 +928,8 @@ function ProjectOverview({ data, submit, slug }: { data: ProjectData; submit: Su
 function ProjectTeam({ data, peopleUrl, revision, submit }: { data: ProjectData; peopleUrl: string; revision: number; submit: Submit }) {
   const [selected, setSelected] = useState<string[]>([])
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
-  const { project, members, canManage } = data
+  const { project, members } = data
+  const canManage = data.canManage && !project.completedAt && !project.archivedAt
 
   return <section className={surface}>
     <h2 className="text-xl font-semibold">Equipe do projeto</h2>
@@ -918,13 +981,16 @@ function TaskFilters({ projectUrl, filters, phases, peopleUrl, revision }: {
     const data = new FormData(event.currentTarget)
     const href = endpoint(projectUrl, {
       tab: "tasks", q: value(data, "q"), phaseId: value(data, "phaseId"),
-      status: value(data, "status"), person: personMode === "person" ? selected[0] ?? "" : personMode,
+      lifecycle: value(data, "lifecycle"), status: value(data, "status"), person: personMode === "person" ? selected[0] ?? "" : personMode,
       dueFrom: value(data, "dueFrom"), dueTo: value(data, "dueTo"),
     })
     afterMobilePanelClose(() => router.push(href, { scroll: false }))
   }}>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      <label className="grid gap-1 text-sm">Buscar tarefa<input className={field} name="q" defaultValue={filters.q ?? ""} maxLength={120} /></label>
+      <label className="grid gap-1 text-sm">Buscar tarefa<CompanySearch initial={filters.q ?? ""}/></label>
+      <label className="grid gap-1 text-sm">Ciclo do registro<select name="lifecycle" className={field} defaultValue={filters.lifecycle ?? "active"}>
+        <option value="active">Ativas</option><option value="archived">Arquivadas</option><option value="all">Todas</option>
+      </select></label>
       <label className="grid gap-1 text-sm">Etapa<select className={field} name="phaseId" defaultValue={filters.phaseId ?? ""}>
         <option value="">Todas as etapas</option><option value="unassigned">Sem etapa</option>
         {phases.map((phase) => <option key={phase.id} value={phase.id}>{phase.name}</option>)}
@@ -970,15 +1036,15 @@ function TaskDetails({ base, slug, projectId, item, peopleUrl, phases, revision,
     {canEdit && <WorkReuse company={slug} source={{ id: task.id, entity: "task", name: task.name, description: task.description }} />}
     <div className="flex flex-wrap gap-2">
       {canEdit && <button className="vq-btn-secondary" type="button" onClick={() => completed(task)}>{task.completedAt ? "Reabrir tarefa" : "Concluir tarefa"}</button>}
-      {canManage && <ArchiveButton entry={task} submit={submit} />}
+      {canManage && <RecordActions item={task}/>}
     </div>
     <h3 className="font-semibold">Subtarefas e checklist</h3>
     <ul className="space-y-2">{details.children.map((child) => <li key={child.id} className="vq-company-row space-y-2 rounded-lg border border-[var(--border)] p-3">
-      <p className="break-words text-sm">{child.type === "SUBTASK" ? "Subtarefa" : "Checklist"} · <strong>{child.name}</strong>{child.completedAt && " · Concluído"}</p>
+      <div className="flex items-center gap-1">{canEdit && <Completion item={child}/>}<p className="min-w-0 flex-1 break-words text-sm">{child.type === "SUBTASK" ? "Subtarefa" : "Checklist"} · <strong>{child.name}</strong>{child.completedAt && " · Concluído"}</p>
+        {canManage && !task.archivedAt && <RecordActions item={child}/>}</div>
       {canEdit && !child.archivedAt && <details className="space-y-2">
         <summary className="cursor-pointer underline">Editar item</summary>
         <RecordForm key={`${child.id}/${child.version}`} entry={child} canEdit canManage={canManage} submit={submit} />
-        <button className="vq-btn-secondary" type="button" onClick={() => completed(child)}>{child.completedAt ? "Reabrir" : "Concluir"}</button>
       </details>}
     </li>)}</ul>
     <ErrorMessage error={page.error} />
@@ -1016,9 +1082,13 @@ function TaskGroups({ data, taskUrl }: { data: ProjectData; taskUrl: (id: string
         <ul className="space-y-2">{tasks.map((task) => {
           const role = task.assigneeId === data.userId ? "Você é responsável" : task.collaboratorIds?.includes(data.userId) ? "Você colabora" : null
           const assignee = task.assigneeId ? membersById.get(task.assigneeId) ?? "Atribuída" : "Sem responsável"
-          return <li key={task.id} className="vq-company-row break-words rounded-lg bg-[var(--surface-subtle)] p-3">
+          return <li key={task.id} className="vq-company-row flex min-w-0 items-center gap-2 break-words rounded-lg bg-[var(--surface-subtle)] p-2">
+            {data.canEdit && <Completion item={task}/>}
+            <div className="min-w-0 flex-1">
             <Link href={taskUrl(task.id)} className="font-medium underline" scroll={false}>{task.name}</Link>
-            <p className="mt-1 text-sm text-[var(--muted)]">{task.completedAt ? "Concluída" : "Aberta"} · {role ?? assignee}{task.dueDate && ` · ${displayDate(task.dueDate)}`}</p>
+            <p className="mt-1 text-sm text-[var(--muted)]">{task.archivedAt ? "Arquivada" : task.completedAt ? "Concluída" : "Aberta"} · {role ?? assignee}{task.dueDate && ` · ${displayDate(task.dueDate)}`}</p>
+            </div>
+            {data.canManage && !data.project.completedAt && !data.project.archivedAt && <RecordActions item={task}/>}
           </li>
         })}</ul>
       </details>
@@ -1041,6 +1111,7 @@ export function CompanyProject({ slug, projectId }: { slug: string; projectId: s
   const item = tab === "tasks" ? params.get("item") : null
   const filters = {
     q: params.get("q"), phaseId: params.get("phaseId"), person: params.get("person"),
+    lifecycle: params.get("lifecycle"), shortcut: params.get("shortcut"),
     status: params.get("status"), dueFrom: params.get("dueFrom"), dueTo: params.get("dueTo"),
   }
   const action = useActions(base)
@@ -1051,11 +1122,11 @@ export function CompanyProject({ slug, projectId }: { slug: string; projectId: s
   const showCreate = mobile && (newTask || params.get("new") === "task")
   const closeCreate = () => { setNewTask(false); if (params.has("new")) router.replace(taskUrl(), { scroll: false }) }
 
-  return <main className="vq-company-page vq-page space-y-5">
+  return <main className={`vq-company-page vq-page ${tab === "overview" ? "space-y-3 md:space-y-5" : "space-y-5"}`}>
     <PageHeader title={data?.project.name ?? "Projeto empresarial"} description={data ? data.organization.name : "Trabalho compartilhado"} />
     <CompanyNav slug={slug} />
     <CompanyAccessNotice access={data?.access} owner={data?.role === "OWNER"} />
-    {data && <nav aria-label="Áreas do projeto" className="flex flex-wrap gap-2">
+    {data && <nav aria-label="Áreas do projeto" className="vq-company-project-tabs flex flex-wrap gap-2">
       {tabs.map(([id, name]) => <Link key={id} href={endpoint(pathname, { tab: id })} scroll={false} className={id === tab ? "vq-btn-primary" : "vq-btn-secondary"} aria-current={id === tab ? "page" : undefined}>{name}</Link>)}
     </nav>}
     <ErrorMessage error={action.error} conflict={action.conflict} retry={action.conflict ? action.refresh : undefined} />
@@ -1068,7 +1139,13 @@ export function CompanyProject({ slug, projectId }: { slug: string; projectId: s
       {tab === "tasks" && <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <section className={mobile && item ? "hidden" : surface}>
           <div className={mobile ? "vq-compact-heading" : undefined}><h2 className="text-xl font-semibold">Tarefas por etapa</h2>{mobile && data.canEdit && !data.project.archivedAt && <button className="vq-btn-primary" onClick={() => setNewTask(true)}>Novo</button>}</div>
-          <ResponsiveFilters title="Busca e filtros" closeOnSubmit><TaskFilters key={JSON.stringify(filters)} projectUrl={pathname} filters={filters} phases={data.phases} peopleUrl={roster} revision={action.revision} /></ResponsiveFilters>
+          <nav aria-label="Atalhos de tarefas" className="flex min-w-0 gap-1 overflow-x-auto pb-1">
+            {[["", "Todas"], ["mine", "Minhas tarefas"], ["overdue", "Atrasadas"], ["today", "Vencem hoje"], ["unassigned", "Sem responsável"], ["undated", "Sem prazo"]].map(([key, label]) =>
+              <Link key={key} href={endpoint(pathname, { tab: "tasks", q: filters.q, shortcut: key || null })}
+                className={`shrink-0 rounded-lg px-3 py-2 text-sm ${(filters.shortcut ?? "") === key ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand)]" : "text-[var(--muted-strong)]"}`}
+                scroll={false}>{label}</Link>)}
+          </nav>
+          <ResponsiveFilters title="Busca e filtros" closeOnSubmit><TaskFilters key={JSON.stringify({ ...filters, q: undefined })} projectUrl={pathname} filters={filters} phases={data.phases} peopleUrl={roster} revision={action.revision} /></ResponsiveFilters>
           {data.canEdit && !data.project.archivedAt && (mobile
             ? <MobileSheet title="Nova tarefa" open={showCreate} close={closeCreate}>
                 <ErrorMessage error={action.error} />
@@ -1088,7 +1165,7 @@ export function CompanyProject({ slug, projectId }: { slug: string; projectId: s
           <LoadMore enabled={Boolean(data.nextCursor)} loading={page.loadingMore} onClick={page.loadMore}>Carregar mais tarefas</LoadMore>
         </section>
         {item && <div id="company-task-detail" className={mobile ? "vq-company-mobile-detail" : "order-first min-w-0 scroll-mt-24 xl:order-none"}>
-          <TaskDetails key={item} base={base} slug={slug} projectId={projectId} item={item} peopleUrl={roster} phases={data.phases} revision={action.revision} submit={action.submit} returnUrl={taskUrl()} projectCanEdit={data.canEdit && !data.project.archivedAt} projectCanManage={data.canManage && !data.project.archivedAt} />
+          <TaskDetails key={item} base={base} slug={slug} projectId={projectId} item={item} peopleUrl={roster} phases={data.phases} revision={action.revision} submit={action.submit} returnUrl={taskUrl()} projectCanEdit={data.canEdit && !data.project.archivedAt} projectCanManage={data.canManage && !data.project.archivedAt && !data.project.completedAt} />
         </div>}
       </div>}
       {tab !== "tasks" && <LoadMore enabled={Boolean(data.nextCursor)} loading={page.loadingMore} onClick={page.loadMore} />}

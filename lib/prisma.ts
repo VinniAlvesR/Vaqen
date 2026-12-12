@@ -36,6 +36,8 @@ function isStaleClient(client: PrismaClient | undefined) {
     !maybeClient.organization ||
     !maybeClient.organizationProjectMember ||
     !maybeClient.organizationInviteLink ||
+    !modelHasField("Organization", "deletedAt") ||
+    !modelHasField("OrganizationRecord", "deletedAt") ||
     !modelHasField("User", "activeCompanyId") ||
     !modelHasField("Client", "position") ||
     !modelHasField("Project", "position") ||

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { prisma } from "@/lib/prisma"
 import { isAuthorizedCron } from "@/lib/cron-auth"
 import { purgeExpiredTrashForAllUsers, TRASH_RETENTION_DAYS } from "@/lib/trash-retention"
 
@@ -10,5 +11,10 @@ export async function GET(request: NextRequest) {
   }
 
   const result = await purgeExpiredTrashForAllUsers()
-  return NextResponse.json({ retentionDays: TRASH_RETENTION_DAYS, ...result })
+  const expired = { deletedAt: { lte: result.cutoff } }
+  const [records, companies] = await prisma.$transaction([
+    prisma.organizationRecord.deleteMany({ where: expired }),
+    prisma.organization.deleteMany({ where: expired }),
+  ])
+  return NextResponse.json({ retentionDays: TRASH_RETENTION_DAYS, ...result, companyRecords: records.count, companies: companies.count })
 }

@@ -114,3 +114,74 @@ test("membro fora da equipe não abre um projeto restrito por link direto", asyn
   await expect(page.getByRole("alert")).toContainText("Projeto não encontrado.")
   await expect(page.getByRole("navigation", { name: "Áreas do projeto" })).toHaveCount(0)
 })
+
+test("visão geral do projeto ocupa menos espaço no mobile", async ({ page, isMobile, baseURL }) => {
+  const email = process.env.E2E_SETTINGS_EMAIL
+  const password = process.env.E2E_SETTINGS_PASSWORD
+  test.skip(!email || !password || !baseURL, "Configure uma conta de homologação")
+  test.setTimeout(150000)
+
+  const path = "/companies/empresa-layout-teste/projects/projeto-layout-teste"
+  const name = "Projeto de implantação com um nome longo para telas pequenas"
+  let completed = false
+  await page.route(`**/api${path}?**`, (route) => route.fulfill({ json: {
+    organization: { name: "Empresa de teste" },
+    access: { mode: "active", reason: null, canActivate: false },
+    role: "OWNER",
+    canManage: true,
+    project: { id: "projeto-layout-teste", type: "PROJECT", name, visibility: "RESTRICTED", version: 0, completedAt: completed ? "2026-12-01T12:00:00.000Z" : null },
+    records: [], members: [], phases: [], events: [],
+    milestones: [{ id: "marco-1", name: "Entrega e validação com toda a equipe do projeto", dueDate: "2026-12-20T12:00:00.000Z", completedAt: null }],
+    summary: { total: completed ? 12 : 0, completed: completed ? 7 : 0, overdue: completed ? 3 : 0, unassigned: completed ? 2 : 0, byPhase: [] },
+  } }))
+
+  const auth = await page.request.post("/api/auth/sign-in/email", {
+    headers: { origin: new URL(baseURL!).origin }, data: { email, password }, timeout: 60_000,
+  })
+  expect(auth.status()).toBe(200)
+  await page.goto(`${path}?tab=overview`, { timeout: 90_000 })
+  await expect(page.getByRole("heading", { name })).toBeVisible({ timeout: 30_000 })
+
+  const tabs = page.getByRole("navigation", { name: "Áreas do projeto" })
+  await expect(tabs.getByRole("link", { name: "Visão geral" })).toHaveAttribute("aria-current", "page")
+  const summary = page.getByRole("region", { name: "Progresso do projeto" })
+  const reuse = page.getByRole("button", { name: "Duplicar projeto", exact: true })
+  const template = page.getByRole("button", { name: "Salvar como modelo", exact: true })
+
+  if (!isMobile) {
+    await expect(tabs).toHaveCSS("display", "flex")
+    await expect(summary).toBeHidden()
+    await expect(page.getByRole("heading", { name: "Progresso do projeto" })).toBeVisible()
+    return
+  }
+
+  await expect(summary.locator("dd")).toHaveText(["0", "0", "0", "0"])
+  for (const width of [320, 360, 390, 430]) {
+    await page.setViewportSize({ width, height: 800 })
+    const tabBounds = await tabs.getByRole("link").evaluateAll(links => links.map(link => {
+      const { top, width, height } = link.getBoundingClientRect()
+      return { top, width, height }
+    }))
+    expect(tabBounds).toHaveLength(4)
+    expect(tabBounds.every(box => box.top === tabBounds[0].top && box.width >= 44 && box.height >= 44)).toBe(true)
+    const metricRows = await summary.locator("dt").evaluateAll(labels => labels.map(label => label.parentElement!.getBoundingClientRect().top))
+    expect(new Set(metricRows).size).toBe(2)
+    const [copyBox, templateBox] = await Promise.all([reuse.boundingBox(), template.boundingBox()])
+    expect(copyBox?.y).toBe(templateBox?.y)
+    expect(copyBox?.height).toBeGreaterThanOrEqual(44)
+    expect(templateBox?.height).toBeGreaterThanOrEqual(44)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1)
+  }
+  await reuse.click()
+  const dialog = page.getByRole("dialog", { name: "Reaproveitar trabalho" })
+  await expect(dialog.getByRole("heading", { name: "Revisar cópia" })).toBeVisible()
+  await dialog.getByRole("button", { name: "Fechar" }).click()
+  await expect(page.getByRole("button", { name: "Concluir projeto" })).toBeVisible()
+  completed = true
+  await page.reload()
+  await expect(summary.locator("dd")).toHaveText(["12", "7", "3", "2"])
+  await expect(summary.getByText("3", { exact: true })).toHaveAttribute("data-tone", "danger")
+  await expect(page.getByRole("button", { name: "Reabrir projeto" })).toBeVisible()
+  await page.getByRole("button", { name: "Ações de " + name }).click()
+  await expect(page.getByRole("dialog", { name }).getByRole("button", { name: "Arquivar", exact: true })).toBeVisible()
+})

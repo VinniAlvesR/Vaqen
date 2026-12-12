@@ -242,7 +242,7 @@ export default function Navbar() {
               <MobileMenuButton icon="settings" onClick={() => openMobileSubmenu("settings")}>Configurações</MobileMenuButton>
               {mobileNav.company && <MobileMenuButton icon="projects" onClick={() => openMobileSubmenu("company")}>Empresa</MobileMenuButton>}
               <MobileMenuButton icon="help" onClick={() => openMobileSubmenu("help")}>Ajuda</MobileMenuButton>
-              <MobileSheetLink href="/trash" icon="trash" active={false} onNavigate={mobileNavigate}>Lixeira</MobileSheetLink>
+              <MobileSheetLink href={mobileNav.company ? mobileNav.company + "/trash" : "/trash"} icon="trash" active={false} onNavigate={mobileNavigate}>Lixeira</MobileSheetLink>
             </>}
             {mobilePanel === "settings" && <>
               <MobileSheetLink href="/settings" icon="settings" active={false} onNavigate={mobileNavigate}>Configurações da conta</MobileSheetLink>

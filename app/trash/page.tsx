@@ -3,6 +3,8 @@
 import { MobileSheet, useMobileViewport } from "@/components/MobileSheet"
 
 import Link from "next/link"
+import { usePathname } from "next/navigation"
+import { companySlugFromPath } from "@/lib/company-navigation"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { AlertTriangle, Check, Clock3, Ellipsis, RotateCcw, Search, SlidersHorizontal, SquareCheck, Trash2, X } from "lucide-react"
 import { useConfirm } from "@/components/ConfirmDialog"
@@ -11,23 +13,24 @@ import PageHeader from "@/components/PageHeader"
 import { useReadLane } from "@/hooks/useReadLane"
 import { afterMobilePanelClose, dismissMobilePanel, rememberMobilePanelTrigger } from "@/lib/mobile-panel-history"
 
-type TrashType = "client" | "project" | "task"
+type TrashType = "client" | "project" | "task" | "subtask" | "checklist"
 type TrashItem = {
   id: string
   name: string
   type: TrashType
+  version?: number
   deletedAt: string
   expiresAt: string
   daysRemaining: number
   parentName: string | null
-  restoreImpact: Array<{ id: string; type: "client" | "project"; name: string }>
+  restoreImpact: Array<{ id: string; type: TrashType; name: string }>
   deleteImpact: { projects: number; tasks: number }
 }
-type Counts = { total: number; clients: number; projects: number; tasks: number; expiringSoon: number }
+type Counts = { total: number; clients: number; projects: number; tasks: number; subtasks?: number; checklists?: number; expiringSoon: number }
 type Notice = { type: "success" | "error"; message: string; href?: string }
 
-const typeLabels: Record<TrashType, string> = { client: "Cliente", project: "Projeto", task: "Tarefa" }
-const filterLabels = { all: "Todos", client: "Clientes", project: "Projetos", task: "Tarefas" } as const
+const typeLabels: Record<TrashType, string> = { client: "Cliente", project: "Projeto", task: "Tarefa", subtask: "Subtarefa", checklist: "Checklist" }
+const filterLabels = { all: "Todos", client: "Clientes", project: "Projetos", task: "Tarefas", subtask: "Subtarefas", checklist: "Checklist" } as const
 type TrashFilter = keyof typeof filterLabels
 
 function countForFilter(counts: Counts, filter: TrashFilter) {
@@ -35,6 +38,9 @@ function countForFilter(counts: Counts, filter: TrashFilter) {
 }
 
 export default function TrashPage() {
+  const slug = companySlugFromPath(usePathname())
+  const companyApi = slug ? "/api/companies/" + encodeURIComponent(slug) : ""
+  const [companyName, setCompanyName] = useState("")
   const confirmAction = useConfirm()
   const mobile = useMobileViewport()
   const [items, setItems] = useState<TrashItem[]>([])
@@ -53,7 +59,7 @@ export default function TrashPage() {
   const [selectionMode, setSelectionMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
-  const queryKey = JSON.stringify([filter, query, sort])
+  const queryKey = JSON.stringify([companyApi, filter, query, sort])
   const [loadedQuery, setLoadedQuery] = useState<string | null>(null)
   const read = useReadLane(queryKey)
 
@@ -71,10 +77,11 @@ export default function TrashPage() {
     try {
       const params = new URLSearchParams({ page: String(pageNumber), limit: "12", entity: filter, sort })
       if (query) params.set("q", query)
-      const response = await fetch(`/api/trash?${params.toString()}`, { cache: "no-store", signal })
+      const response = await fetch(`${companyApi ? companyApi + "/trash" : "/api/trash"}?${params.toString()}`, { cache: "no-store", signal })
       const body = await response.json().catch(() => null)
       if (signal.aborted) return
-      if (!response.ok) throw new Error(body?.error?.message || "Não foi possível carregar a lixeira.")
+      if (!response.ok) throw new Error(body?.error?.message || body?.error || "Não foi possível carregar a lixeira.")
+      if (companyApi) setCompanyName(body.organization.name)
       setItems((current) => append ? [...current, ...body.items] : body.items)
       setCounts(body.counts)
       setHasMore(body.hasMore)
@@ -90,7 +97,7 @@ export default function TrashPage() {
         setLoadingMore(false)
       }
     }
-  }, [filter, query, queryKey, read, sort])
+  }, [companyApi, filter, query, queryKey, read, sort])
 
   useEffect(() => {
     const timer = window.setTimeout(() => { setSelected(new Set()); void fetchTrash(1) }, 0)
@@ -140,7 +147,25 @@ export default function TrashPage() {
     await runAction("restore", [item])
   }
 
+  async function permanentlyRemove(targets: TrashItem[]) {
+    if (busy) return
+    setBusy(true)
+    try {
+      const payload = { action: "trash", operation: "delete", items: targets.map(({ id, version }) => ({ id, version })) }
+      const response = await fetch(companyApi, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, preview: true }) })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error)
+      const ok = await confirmAction({ title: "Excluir definitivamente da empresa?", variant: "danger", confirmationText: "EXCLUIR",
+        description: targets.length + " item(ns) selecionado(s) e " + result.impact + " registro(s) relacionado(s), incluindo " + result.projects + " projeto(s) e " + result.tasks + " tarefa(s). Essa ação é irreversível para toda a equipe.",
+        confirmLabel: "Excluir definitivamente" })
+      if (ok) await runAction("delete", targets, result.impact)
+    } catch (cause) {
+      setNotice({ type: "error", message: cause instanceof Error ? cause.message : "Não foi possível verificar o impacto." })
+    } finally { setBusy(false) }
+  }
+
   async function remove(item: TrashItem) {
+    if (companyApi) return permanentlyRemove([item])
     const isParent = item.type !== "task"
     const impact = deleteImpactText([item])
     const confirmed = await confirmAction({
@@ -153,6 +178,7 @@ export default function TrashPage() {
 
   async function bulkAction(action: "restore" | "delete") {
     if (!selectedItems.length) return
+    if (companyApi && action === "delete") return permanentlyRemove(selectedItems)
     const parents = selectedItems.flatMap((item) => item.restoreImpact)
     const description = action === "restore"
       ? `${selectedItems.length} itens serão restaurados.${parents.length ? ` A hierarquia necessária (${parents.length} itens) também será recuperada.` : ""}`
@@ -165,16 +191,17 @@ export default function TrashPage() {
     if (confirmed) await runAction(action, selectedItems)
   }
 
-  async function runAction(action: "restore" | "delete", targets: TrashItem[]) {
+  async function runAction(action: "restore" | "delete", targets: TrashItem[], impact?: number) {
     setBusy(true)
     setNotice(null)
     try {
-      const response = await fetch("/api/trash/actions", {
+      const response = await fetch(companyApi || "/api/trash/actions", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, items: targets.map(({ id, type }) => ({ id, type })) }),
+        body: JSON.stringify(companyApi ? { action: "trash", operation: action, items: targets.map(({ id, version }) => ({ id, version })),
+          ...(action === "delete" ? { impact, confirmation: "EXCLUIR" } : {}) } : { action, items: targets.map(({ id, type }) => ({ id, type })) }),
       })
       const body = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(body?.error?.message || "Não foi possível concluir a ação.")
+      if (!response.ok) throw new Error(body?.error?.message || body?.error || "Não foi possível concluir a ação.")
       const removedKeys = new Set(targets.map(itemKey))
       setItems((current) => current.filter((item) => !removedKeys.has(itemKey(item))))
       leaveSelection()
@@ -184,7 +211,7 @@ export default function TrashPage() {
         message: action === "restore"
           ? `${targets.length === 1 ? "Item restaurado" : `${targets.length} itens restaurados`}${restoredToArchive ? " em Arquivados" : ""}.`
           : targets.length === 1 ? "Item excluído definitivamente." : `${targets.length} itens excluídos definitivamente.`,
-        href: action === "restore" ? `/work?${restoredToArchive ? "lifecycle=archived" : ""}` : undefined,
+        href: action === "restore" ? slug ? `/companies/${slug}/projects?lifecycle=all` : `/work?${restoredToArchive ? "lifecycle=archived" : ""}` : undefined,
       })
       window.dispatchEvent(new CustomEvent("vaqen:data-changed", { detail: { entity: "trash" } }))
     } catch (cause) {
@@ -197,6 +224,7 @@ export default function TrashPage() {
   return (
     <main className="vq-trash-page vq-page min-h-screen bg-[var(--background)]" data-vq-route-ready={!error && loadedQuery === queryKey ? "" : undefined} aria-busy={loading || loadingMore}>
       <div className="mx-auto max-w-6xl">
+        {slug && <p className="vq-label break-words">{companyName || "Espaço da empresa"}</p>}
         <div className="hidden md:contents">
           <PageHeader title="Lixeira" description={`Itens excluídos permanecem disponíveis por ${retentionDays} dias antes da remoção definitiva.`} />
         </div>
@@ -216,7 +244,7 @@ export default function TrashPage() {
 
         {notice ? <NoticeView notice={notice} close={() => setNotice(null)} /> : null}
 
-        {mobile && <MobileTrashToolbar counts={counts} filter={filter} sort={sort} search={searchInput} selectionMode={selectionMode}
+        {mobile && <MobileTrashToolbar company={Boolean(slug)} counts={counts} filter={filter} sort={sort} search={searchInput} selectionMode={selectionMode}
           onFilter={setFilter} onSort={setSort} onSearch={setSearchInput} onClear={clearFilters} onToggleSelection={toggleSelectionMode} />}
         <section className="vq-surface my-6 hidden p-4 sm:p-5 md:block" aria-label="Buscar e filtrar itens da lixeira">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
@@ -225,7 +253,7 @@ export default function TrashPage() {
             <button onClick={toggleSelectionMode} className="vq-btn-secondary">{selectionMode ? "Sair da seleção" : "Selecionar"}</button>
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            {(Object.keys(filterLabels) as TrashFilter[]).map((value) => <button key={value} onClick={() => setFilter(value)} className={`rounded-full px-3 py-1.5 text-sm font-medium transition ${filter === value ? "bg-[var(--brand)] text-white" : "border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-strong)] hover:bg-[var(--surface-subtle)]"}`}>{filterLabels[value]} <span className="ml-1 opacity-75">{countForFilter(counts, value)}</span></button>)}
+            {(Object.keys(filterLabels) as TrashFilter[]).filter(key => slug || !["subtask", "checklist"].includes(key)).map((value) => <button key={value} onClick={() => setFilter(value)} className={`rounded-full px-3 py-1.5 text-sm font-medium transition ${filter === value ? "bg-[var(--brand)] text-white" : "border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-strong)] hover:bg-[var(--surface-subtle)]"}`}>{filterLabels[value]} <span className="ml-1 opacity-75">{countForFilter(counts, value)}</span></button>)}
             {filtersActive ? <button onClick={clearFilters} className="ml-auto text-sm font-semibold text-[var(--brand)]">Limpar filtros</button> : null}
           </div>
           {filtersActive ? <div className="mt-3 flex flex-wrap gap-2">{query ? <Chip label={`Busca: ${query}`} onRemove={() => setSearchInput("")}/> : null}{filter !== "all" ? <Chip label={filterLabels[filter]} onRemove={() => setFilter("all")}/> : null}{sort !== "expires-asc" ? <Chip label={sort === "deleted-desc" ? "Mais recentes" : "Ordem alfabética"} onRemove={() => setSort("expires-asc")}/> : null}</div> : null}
@@ -257,8 +285,8 @@ function TrashSort({ value, onChange }: { value: string; onChange(value: string)
   </select>
 }
 
-function MobileTrashToolbar({ counts, filter, sort, search, selectionMode, onFilter, onSort, onSearch, onClear, onToggleSelection }: {
-  counts: Counts; filter: TrashFilter; sort: string; search: string; selectionMode: boolean
+function MobileTrashToolbar({ company, counts, filter, sort, search, selectionMode, onFilter, onSort, onSearch, onClear, onToggleSelection }: {
+  company: boolean; counts: Counts; filter: TrashFilter; sort: string; search: string; selectionMode: boolean
   onFilter(value: TrashFilter): void; onSort(value: string): void; onSearch(value: string): void; onClear(): void; onToggleSelection(): void
 }) {
   const [open, setOpen] = useState(false)
@@ -281,7 +309,7 @@ function MobileTrashToolbar({ counts, filter, sort, search, selectionMode, onFil
         <label>
           <span>Tipo de item</span>
           <select value={filter} onChange={(event) => onFilter(event.target.value as TrashFilter)} className="vq-trash-sort rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 text-sm">
-            {(Object.keys(filterLabels) as TrashFilter[]).map((value) => <option key={value} value={value}>{filterLabels[value]} ({countForFilter(counts, value)})</option>)}
+            {(Object.keys(filterLabels) as TrashFilter[]).filter(key => company || !["subtask", "checklist"].includes(key)).map((value) => <option key={value} value={value}>{filterLabels[value]} ({countForFilter(counts, value)})</option>)}
           </select>
         </label>
         <label>

@@ -33,7 +33,7 @@ export class TransferError extends Error {}
 async function scopeFor(tx: Tx, user: User, slug?: string) {
   if (!slug) return null
   const member = await tx.organizationMember.findFirst({
-    where: { userId: user.id, organization: { slug } },
+    where: { userId: user.id, organization: { slug, deletedAt: null } },
     select: { organizationId: true, role: true },
   })
   if (!member) throw new TransferError("Empresa não encontrada.")
@@ -50,8 +50,8 @@ export async function listWorkTargets(user: User, input: z.infer<typeof transfer
     if (scope) {
       const organizationId = scope.organizationId
       return tx.organizationRecord.findMany({
-        where: input.entity === "project" ? { organizationId, type: "CLIENT", ...active } : {
-          AND: [visibleProjects(scope), { ...active,
+        where: input.entity === "project" ? { organizationId, type: "CLIENT", deletedAt: null, ...active } : {
+          AND: [visibleProjects(scope), { ...active, completedAt: null,
             OR: [{ parentId: null }, { parent: { is: { archivedAt: null } } }],
             ...(!canManageCompany(scope.role) ? { projectMembers: { some: { userId: user.id } } } : {}),
           }],
@@ -102,12 +102,12 @@ async function parentAllowed(tx: Tx, user: User, scope: Scope, kind: Entity, id?
     }
   }
   if (scope && kind === "project") return Boolean(await tx.organizationRecord.findFirst({
-    where: { id, organizationId: scope.organizationId, type: "CLIENT", archivedAt: null }, select: { id: true },
+    where: { id, organizationId: scope.organizationId, type: "CLIENT", archivedAt: null, deletedAt: null }, select: { id: true },
   }))
   if (scope) return Boolean(await tx.organizationRecord.findFirst({
     where: {
       AND: [visibleProjects(scope), {
-        id, archivedAt: null,
+        id, archivedAt: null, completedAt: null,
         AND: [
           { OR: [{ parentId: null }, { parent: { is: { archivedAt: null } } }] },
           ...(!canManageCompany(scope.role) ? [{ projectMembers: { some: { userId: user.id } } }] : []),
@@ -128,7 +128,7 @@ export async function exportWork(user: User, input: z.infer<typeof transferQuery
     const query = input.q ? { contains: input.q, mode: "insensitive" as const } : undefined
     const rows = scope ? (await tx.organizationRecord.findMany({
       where: {
-        organizationId: scope.organizationId, type: types[kind], name: query,
+        organizationId: scope.organizationId, deletedAt: null, type: types[kind], name: query,
         ...(kind === "client" ? { id: input.parent } : { parentId: input.parent }),
         AND: kind === "client" ? undefined : kind === "project" ? [visibleProjects(scope)] : [{ project: { is: visibleProjects(scope) } }],
       },
@@ -170,7 +170,7 @@ export async function importWork(user: User, input: z.infer<typeof transferInput
       const item = parsed.data
       const name = { equals: item.name, mode: "insensitive" as const }
       const existing = scope ? await tx.organizationRecord.findFirst({
-        where: { organizationId: scope.organizationId, type: types[kind], name, parentId: item.parent || null,
+        where: { organizationId: scope.organizationId, deletedAt: null, type: types[kind], name, parentId: item.parent || null,
           AND: kind === "client" ? undefined : kind === "project" ? [visibleProjects(scope)] : [{ project: { is: visibleProjects(scope) } }] },
         select: { id: true },
       }) : kind === "client" ? await tx.client.findFirst({ where: { userId: user.id, name, deletedAt: null }, select: { id: true } })
@@ -267,7 +267,7 @@ export async function reuseWork(user: User, input: z.infer<typeof reuseInput>) {
       const organizationId = scope.organizationId
       const projectFilter = visibleProjects(scope)
       const source = await tx.organizationRecord.findFirst({ where: {
-        id: input.source, organizationId, type: types[kind],
+        id: input.source, organizationId, deletedAt: null, type: types[kind],
         AND: kind === "project" ? [projectFilter] : [{ project: { is: projectFilter } }],
       } })
       if (!source) throw new TransferError("Registro não encontrado.")
@@ -277,11 +277,11 @@ export async function reuseWork(user: User, input: z.infer<typeof reuseInput>) {
       } else parent ??= source.parentId ?? undefined
       const phases = kind === "project" ? await tx.organizationProjectPhase.findMany({ where: { organizationId, projectId: source.id }, orderBy: [{ position: "asc" }, { id: "asc" }], take: 101 }) : []
       const tasks = kind === "task" ? [source] : input.structure || input.action === "saveTemplate" ? await tx.organizationRecord.findMany({
-        where: { organizationId, projectId: source.id, type: "TASK", archivedAt: null }, orderBy: { id: "asc" }, take: 101,
+        where: { organizationId, projectId: source.id, type: "TASK", archivedAt: null, deletedAt: null }, orderBy: { id: "asc" }, take: 101,
       }) : []
       if (phases.length > 100 || tasks.length > 100) throw new TransferError("O projeto supera o limite de 100 tarefas ou etapas para cópia.")
       const children = input.structure || input.action === "saveTemplate" ? await tx.organizationRecord.findMany({
-        where: { organizationId, parentId: { in: tasks.map(({ id }) => id) }, type: { in: ["CHECKLIST", "SUBTASK"] }, archivedAt: null },
+        where: { organizationId, parentId: { in: tasks.map(({ id }) => id) }, type: { in: ["CHECKLIST", "SUBTASK"] }, archivedAt: null, deletedAt: null },
         orderBy: { id: "asc" }, take: 1001,
       }) : []
       if (children.length > 1000) throw new TransferError("O projeto supera o limite de 1.000 itens de execução para cópia.")

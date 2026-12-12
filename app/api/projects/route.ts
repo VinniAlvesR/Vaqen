@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { projectVisibility } from "@/lib/workspace-visibility"
 import { z } from "zod"
 import { prisma } from "@/lib/prisma"
 import { apiError, unauthorized } from "@/lib/api"
@@ -31,10 +32,10 @@ export async function GET(request: NextRequest) {
   const projects = await prisma.project.findMany({
     where: {
       userId,
-      ...(showDeleted ? {} : { deletedAt: null }),
-      ...(lifecycle === "active" ? { archivedAt: null, completedAt: null } : {}),
-      ...(lifecycle === "completed" ? { archivedAt: null, completedAt: { not: null } } : {}),
-      ...(lifecycle === "archived" ? { archivedAt: { not: null } } : {}),
+      AND: [showDeleted ? {} : projectVisibility(userId, lifecycle)],
+      ...(showDeleted && lifecycle === "active" ? { archivedAt: null, completedAt: null } : {}),
+      ...(showDeleted && lifecycle === "completed" ? { archivedAt: null, completedAt: { not: null } } : {}),
+      ...(showDeleted && lifecycle === "archived" ? { archivedAt: { not: null } } : {}),
       ...(search ? { OR: [
         { name: { contains: search, mode: "insensitive" } },
         { description: { contains: search, mode: "insensitive" } },

@@ -77,7 +77,7 @@ describe("autorização do piloto empresarial", () => {
     mocks.findOrganization.mockResolvedValue(null)
     const response = await GET(new NextRequest("http://localhost/api/companies/test/work"), context("test", "work"))
     expect(response.status).toBe(404)
-    expect(mocks.findOrganization).toHaveBeenCalledWith(expect.objectContaining({ where: { slug: "test", members: { some: { userId: "actor" } } } }))
+    expect(mocks.findOrganization).toHaveBeenCalledWith(expect.objectContaining({ where: { slug: "test", deletedAt: null, members: { some: { userId: "actor" } } } }))
   })
 
   it("impede aceitar com um e-mail diferente", async () => {
@@ -240,27 +240,28 @@ describe("autorização do piloto empresarial", () => {
     mocks.findRecord.mockResolvedValue(null)
     const response = await GET(new NextRequest("http://localhost/api/companies/test/history/record"), context("test", "history", "record"))
     expect(response.status).toBe(404)
+    const live = { deletedAt: null, NOT: { parent: { is: { deletedAt: { not: null } } } } }
     const projectScope = {
-      organizationId: "company", type: "PROJECT",
+      ...live, organizationId: "company", type: "PROJECT",
       OR: [{ visibility: "INTERNAL" }, { projectMembers: { some: { userId: "actor" } } }],
     }
     expect(mocks.findRecord).toHaveBeenCalledWith({
-      where: { AND: [{ organizationId: "company", OR: [{ type: "CLIENT" }, projectScope, { project: { is: projectScope } }] }, { id: "record" }] },
+      where: { AND: [{ ...live, organizationId: "company", OR: [{ type: "CLIENT" }, projectScope, { project: { is: projectScope } }] }, { id: "record" }] },
       select: { id: true },
     })
   })
 
   it("filtra a fila pelas atribuições da sessão e por projetos acessíveis", async () => {
     mocks.findMembership.mockResolvedValue({ role: "MEMBER" })
-    mocks.listRecords.mockResolvedValue([{ id: "task", name: "Tarefa", assigneeId: "other", dueDate: null, project: { id: "project", name: "Projeto" } }])
+    mocks.listRecords.mockResolvedValue([{ id: "task", name: "Tarefa", assigneeId: "other", dueDate: null, project: { id: "project", name: "Projeto", projectMembers: [{ role: "PARTICIPANT" }] } }])
     const response = await GET(new NextRequest("http://localhost/api/companies/test/queue?bucket=undated"), context("test", "queue"))
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ items: [{ id: "task", responsibility: "COLLABORATOR" }] })
     expect(mocks.listRecords).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
-        organizationId: "company", dueDate: null,
+        organizationId: "company", dueDate: null, deletedAt: null,
         OR: [{ assigneeId: "actor" }, { collaborators: { some: { userId: "actor" } } }],
-        project: { is: expect.objectContaining({ OR: [{ visibility: "INTERNAL" }, { projectMembers: { some: { userId: "actor" } } }] }) },
+        project: { is: expect.objectContaining({ deletedAt: null, completedAt: null, OR: [{ visibility: "INTERNAL" }, { projectMembers: { some: { userId: "actor" } } }] }) },
       }),
     }))
   })

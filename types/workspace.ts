@@ -18,6 +18,7 @@ export type WorkspaceTask = {
 }
 
 export type WorkspaceResponse = {
+  unassignedProjects: WorkspaceResponse["tree"][number]["projects"]
   access: { pro: boolean }
   tree: Array<{
     id: string

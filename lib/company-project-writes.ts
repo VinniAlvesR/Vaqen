@@ -25,6 +25,8 @@ const changes = z.object({
 }).strict()
 
 export const projectCommands = [
+  z.object({ action: z.literal("projectCompletion"), id, version: z.number().int().nonnegative(), completed: z.boolean(),
+    pending: z.object({ tasks: z.number().int().nonnegative(), milestones: z.number().int().nonnegative() }).strict().optional() }).strict(),
   z.object({ action: z.literal("add"), type: recordType, parentId: id.nullable(), name, visibility: visibility.optional() }).strict(),
   z.object({ action: z.literal("edit"), id, version: z.number().int().min(0).max(2147483646), changes }).strict(),
   z.object({ action: z.literal("comment"), id, message: z.string().trim().min(1).max(2000) }).strict(),
@@ -44,7 +46,7 @@ export class CompanyError extends Error {
 }
 
 export function isProjectCommand(input: { action: string }): input is ProjectCommand {
-  return ["add", "edit", "comment", "projectMember", "phase", "milestone"].includes(input.action)
+  return ["projectCompletion", "add", "edit", "comment", "projectMember", "phase", "milestone"].includes(input.action)
 }
 
 function fail(message: string, status = 400): never {
@@ -61,7 +63,7 @@ function audit(tx: Transaction, organizationId: string, recordId: string, actor:
 
 async function getRecord(tx: Transaction, organizationId: string, recordId: string) {
   const record = await tx.organizationRecord.findUnique({ where: { organizationId_id: { organizationId, id: recordId } } })
-  if (!record) fail("Registro não encontrado.", 404)
+  if (!record || record.deletedAt) fail("Registro não encontrado.", 404)
   return record
 }
 
@@ -78,7 +80,7 @@ function lockCompanyMembers(tx: Transaction, organizationId: string, users: stri
 async function lockClient(tx: Transaction, organizationId: string, clientId: string) {
   const [client] = await tx.$queryRaw<Array<{ archivedAt: Date | null }>>`
     SELECT "archivedAt" FROM "OrganizationRecord"
-    WHERE "organizationId" = ${organizationId} AND id = ${clientId} AND type = 'CLIENT' FOR SHARE
+    WHERE "organizationId" = ${organizationId} AND id = ${clientId} AND type = 'CLIENT' AND "deletedAt" IS NULL FOR SHARE
   `
   if (!client) fail("Cliente não encontrado.", 404)
   return client
@@ -92,7 +94,7 @@ async function projectAccess(tx: Transaction, scope: ProjectScope, actor: Actor,
   const client = parentId ? await lockClient(tx, organizationId, parentId) : null
   const [project] = await tx.$queryRaw<OrganizationRecord[]>`
     SELECT * FROM "OrganizationRecord"
-    WHERE "organizationId" = ${organizationId} AND id = ${projectId} AND type = 'PROJECT' FOR NO KEY UPDATE
+    WHERE "organizationId" = ${organizationId} AND id = ${projectId} AND type = 'PROJECT' AND "deletedAt" IS NULL FOR NO KEY UPDATE
   `
   if (!project) fail("Projeto não encontrado.", 404)
   const companyManager = canManageCompany(companyRole)
@@ -114,6 +116,7 @@ function requireManager(access: ProjectAccess) {
 }
 
 function requireActiveProject(access: ProjectAccess) {
+  if (access.project.completedAt) fail("Reabra o projeto antes de realizar esta ação.", 409)
   if (access.project.archivedAt) fail("Restaure o projeto antes de realizar esta ação.", 409)
 }
 
@@ -239,7 +242,9 @@ async function changeRecord(
   if (access) {
     requireEditor(access)
     if (initial.type === "PROJECT") requireManager(access)
-    if (!(initial.type === "PROJECT" && input.action === "edit" && input.changes.archived === false)) requireActiveProject(access)
+    const archiveOnly = initial.type === "PROJECT" && input.action === "edit"
+      && input.changes.archived !== undefined && Object.keys(input.changes).length === 1
+    if (!archiveOnly) requireActiveProject(access)
   }
 
   const record = await getRecord(tx, organizationId, input.id)
@@ -254,6 +259,7 @@ async function changeRecord(
   if (record.version !== input.version) conflict()
   const { completed, archived, collaboratorIds, assigneeId, phaseId, visibility, ...fields } = input.changes
   if (record.archivedAt && archived !== false) fail("Restaure o registro antes de alterar seus dados.", 409)
+  if (archived !== undefined && !["CLIENT", "PROJECT", "TASK"].includes(record.type)) fail("Este tipo de registro não pode ser arquivado.")
   if (archived !== undefined && !(access?.manager ?? canManageCompany(companyRole))) fail("Você não pode arquivar ou restaurar registros.", 403)
   if (visibility !== undefined && record.type !== "PROJECT") fail("Visibilidade só pode ser definida em projetos.")
   if (completed !== undefined && !["TASK", "SUBTASK", "CHECKLIST"].includes(record.type)) fail("Esse registro não pode ser concluído.")
@@ -411,6 +417,30 @@ export async function runProjectCommand(slug: string, actor: Actor, input: Proje
     const lockedMemberIds = new Set(members.map((member) => member.userId))
 
     switch (input.action) {
+      case "projectCompletion": {
+        const organizationId = company.id
+        const projectId = input.id
+        const access = await projectAccess(tx, { organizationId, projectId }, actor, actingMember.role)
+        requireManager(access)
+        if (access.project.archivedAt) fail("Restaure o projeto antes de alterar sua situação.", 409)
+        if (access.project.version !== input.version || Boolean(access.project.completedAt) === input.completed) conflict()
+        if (input.completed) {
+          const [tasks, milestones] = await Promise.all([
+            tx.organizationRecord.count({ where: { organizationId, projectId, type: "TASK", archivedAt: null, deletedAt: null, completedAt: null } }),
+            tx.organizationProjectMilestone.count({ where: { organizationId, projectId, completedAt: null } }),
+          ])
+          if ((tasks || milestones) && (input.pending?.tasks !== tasks || input.pending.milestones !== milestones)) {
+            throw new CompanyError("As pendências mudaram. Confira as tarefas e os marcos antes de concluir.", 409, "PENDING_CONFIRMATION")
+          }
+        }
+        const changed = await tx.organizationRecord.updateMany({
+          where: { id: projectId, organizationId, version: input.version, deletedAt: null },
+          data: { completedAt: input.completed ? new Date() : null, version: { increment: 1 } },
+        })
+        if (!changed.count) conflict()
+        await audit(tx, organizationId, projectId, actor, input.completed ? "Concluiu o projeto" : "Reabriu o projeto")
+        return { id: projectId }
+      }
       case "add":
         return addRecord(tx, company.id, actor, actingMember.role, input)
       case "edit":
@@ -422,7 +452,7 @@ export async function runProjectCommand(slug: string, actor: Actor, input: Proje
         const scope = { organizationId: company.id, projectId: input.projectId }
         const access = await projectAccess(tx, scope, actor, actingMember.role)
         requireManager(access)
-        requireActiveProject(access)
+        if (input.action !== "projectMember" || input.role !== null) requireActiveProject(access)
         if (input.action === "projectMember") return updateProjectMember(tx, scope, actor, input, lockedMemberIds)
         if (input.action === "phase") return updatePhase(tx, scope, actor, input)
         return updateMilestone(tx, scope, actor, input)

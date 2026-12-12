@@ -2,6 +2,9 @@ import { createHash, randomBytes } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { prisma } from "@/lib/prisma"
+import { changeCompanyTrash, readCompanyTrash, trashCommand } from "@/lib/company-trash"
+import { hasRecentAuthentication } from "@/lib/recent-auth"
+import { getTrashExpirationDate, getTrashRetentionCutoff } from "@/lib/trash-retention"
 import { requireUser } from "@/services/auth"
 import { getServerEnv } from "@/lib/env"
 import { enforceAccountRateLimit } from "@/lib/rate-limit"
@@ -34,6 +37,9 @@ const command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("transfer"), userId: z.string().max(100), expectedActive: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("previewTransfer"), userId: z.string().max(100) }).strict(),
   z.object({ action: z.literal("role"), userId: z.string().max(100), role: z.enum(["ADMIN", "MEMBER"]) }).strict(),
+  trashCommand,
+  z.object({ action: z.literal("deleteCompany"), confirmation: z.string().min(1).max(120) }).strict(),
+  z.object({ action: z.literal("restoreCompany"), deletedAt: z.iso.datetime() }).strict(),
   ...projectCommands,
 ])
 
@@ -59,7 +65,7 @@ export async function GET(request: NextRequest, context: Context) {
     const [slug, section, id, extra] = (await context.params).path ?? []
     if (slug === "received" && !section && !id && !extra) {
       const invites = await prisma.organizationInvite.findMany({
-        where: { targetUserId: user.id, expiresAt: { gt: new Date() } },
+        where: { targetUserId: user.id, organization: { deletedAt: null }, expiresAt: { gt: new Date() } },
         select: { id: true, expiresAt: true, organization: { select: { id: true, slug: true, name: true, owner: { select: companyOwnerPlanSelect } } } },
         orderBy: { expiresAt: "asc" },
       })
@@ -68,14 +74,21 @@ export async function GET(request: NextRequest, context: Context) {
         canAccept: companyAccess(organization.id, organization.owner, "MEMBER").mode === "active",
       })) })
     }
+    if (slug === "deleted" && !section) {
+      const companies = await prisma.organization.findMany({
+        where: { ownerId: user.id, deletedAt: { gt: getTrashRetentionCutoff() } },
+        select: { slug: true, name: true, deletedAt: true }, orderBy: { deletedAt: "desc" },
+      })
+      return privateJson({ companies: companies.map(item => ({ ...item, expiresAt: getTrashExpirationDate(item.deletedAt!) })) })
+    }
     if (!slug) {
       const [memberships, ownerPlan, ownedCount] = await Promise.all([
         prisma.organizationMember.findMany({
-          where: { userId: user.id }, select: { role: true, organization: { select: { id: true, slug: true, name: true, owner: { select: companyOwnerPlanSelect } } } },
+          where: { userId: user.id, organization: { deletedAt: null } }, select: { role: true, organization: { select: { id: true, slug: true, name: true, owner: { select: companyOwnerPlanSelect } } } },
           orderBy: { organization: { name: "asc" } },
         }),
         getCompanyOwnerPlan(prisma, user.id),
-        prisma.organization.count({ where: { ownerId: user.id } }),
+        prisma.organization.count({ where: { ownerId: user.id, deletedAt: null } }),
       ])
       const createBlocked = companyCreateBlocked(user.emailVerified, ownerPlan, ownedCount)
       const companies = memberships.map(({ organization, role }) => ({
@@ -84,7 +97,7 @@ export async function GET(request: NextRequest, context: Context) {
       return privateJson({ companies, canCreate: createBlocked === null, createBlocked })
     }
     const result = await prisma.$transaction(async (tx) => {
-      const organization = await tx.organization.findFirst({ where: { slug, members: { some: { userId: user.id } } }, include: { owner: { select: companyOwnerPlanSelect } } })
+      const organization = await tx.organization.findFirst({ where: { slug, deletedAt: null, members: { some: { userId: user.id } } }, include: { owner: { select: companyOwnerPlanSelect } } })
       if (!organization) reject("Empresa não encontrada.", 404)
       const organizationId = organization.id
       const member = await membership(tx, organizationId, user.id)
@@ -97,6 +110,10 @@ export async function GET(request: NextRequest, context: Context) {
       const active = access.mode === "active"
       const memberLimit = companySeatLimit(organization.memberLimit)
       const common = { organization: { name: organization.name, memberLimit }, role: member.role, userId: user.id, access }
+      if (section === "trash" && !id) {
+        if (!active) throw new CompanyError("A lixeira está indisponível no modo de consulta.", 403)
+        return { ...common, ...await readCompanyTrash(tx, scope, request.nextUrl.searchParams) }
+      }
       if (section === "people" && !id) return readCompanyPeople(tx, scope, query.data)
       if (section === "history" && id) {
         const history = await readCompanyHistory(tx, scope, id, query.data)
@@ -106,7 +123,8 @@ export async function GET(request: NextRequest, context: Context) {
       if (section === "records" && id) {
         const record = await readCompanyRecord(tx, scope, id, query.data)
         if (!record) reject("Registro não encontrado.", 404)
-        return { ...record, canEdit: active && record.canEdit, canManage: active && record.canManage }
+        return { ...record, canEdit: active && record.canEdit, canManage: active && record.canManage,
+          children: record.children.map(child => ({ ...child, canManage: active && "canManage" in child && child.canManage })) }
       }
       if (section === "projects" && id) {
         const project = await readCompanyProject(tx, scope, id, query.data)
@@ -124,7 +142,10 @@ export async function GET(request: NextRequest, context: Context) {
         return { direct: direct.map(({ target, ...invite }) => ({ ...invite, targetName: target?.name })), links, available, access }
       }
       if (section === "overview" && !id) return { ...common, ...await readCompanyOverview(tx, scope) }
-      if (section === "queue" && !id) return { ...common, ...await readCompanyQueue(tx, scope, query.data) }
+      if (section === "queue" && !id) {
+        const queue = await readCompanyQueue(tx, scope, query.data)
+        return { ...common, ...queue, items: queue.items.map(item => ({ ...item, canEdit: active && item.canEdit, canManage: active && item.canManage })) }
+      }
       if ((section === "team" || section === "settings") && !id) {
         const [people, totalMembers] = await Promise.all([
           section === "team" || member.role === "OWNER" ? readCompanyPeople(tx, scope, query.data) : { members: [], nextCursor: null },
@@ -137,7 +158,7 @@ export async function GET(request: NextRequest, context: Context) {
       if ((section === "work" || section === "clients" || section === "projects") && !id) {
         const directory = await readCompanyDirectory(tx, scope, query.data, section)
         if (!directory) reject("Cliente não encontrado.", 404)
-        return { ...common, ...directory, members: [] }
+        return { ...common, ...directory, records: directory.records.map(item => ({ ...item, canManage: active && item.canManage })), members: [] }
       }
       reject("Página não encontrada.", 404)
     }, { isolationLevel: "RepeatableRead" })
@@ -163,7 +184,7 @@ export async function POST(request: NextRequest, context: Context) {
       if (!user.emailVerified) reject("Verifique seu e-mail antes de criar uma empresa.", 403)
       const company = await prisma.$transaction(async (tx) => {
         await lockCompanyOwners(tx, [user.id])
-        const [plan, ownedCount] = await Promise.all([getCompanyOwnerPlan(tx, user.id), tx.organization.count({ where: { ownerId: user.id } })])
+        const [plan, ownedCount] = await Promise.all([getCompanyOwnerPlan(tx, user.id), tx.organization.count({ where: { ownerId: user.id, deletedAt: null } })])
         const blocked = companyCreateBlocked(user.emailVerified, plan, ownedCount)
         if (blocked === "pro_required") throw new CompanyPlanError("Assine o Pro para criar uma empresa.", 403, "COMPANY_PRO_REQUIRED")
         if (blocked === "company_limit") throw new CompanyPlanError("O Pro inclui uma empresa ativa. Você já possui uma empresa.", 409, "COMPANY_LIMIT")
@@ -177,19 +198,40 @@ export async function POST(request: NextRequest, context: Context) {
       return privateJson(company, 201)
     }
     if (!slug) reject("Empresa não encontrada.", 404)
+    if (input.action === "deleteCompany") {
+      const limited = await enforceAccountRateLimit("account-delete", user.id, "company-delete")
+      if (limited) return limited
+      const { auth } = await import("@/lib/auth")
+      const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
+      if (session?.user.id !== user.id || !hasRecentAuthentication(session.session.createdAt)) {
+        throw new CompanyError("Entre novamente na sua conta para confirmar a exclusão da empresa.", 403, "RECENT_AUTH_REQUIRED")
+      }
+    }
     if (isProjectCommand(input)) {
       const result = await runProjectCommand(slug, user, input)
       if (input.action === "projectMember") logSecurityEvent({ event: "company_access_changed", operation: "project_membership" })
       return privateJson({ success: true, ...result })
     }
     const result = await prisma.$transaction(async (tx) => {
-      const [organization] = await tx.$queryRaw<Array<{ id: string; name: string; memberLimit: number; ownerId: string }>>`
-        SELECT id, name, "memberLimit", "ownerId" FROM "Organization" WHERE slug = ${slug} FOR NO KEY UPDATE
+      const [organization] = await tx.$queryRaw<Array<{ id: string; name: string; memberLimit: number; ownerId: string; deletedAt: Date | null }>>`
+        SELECT id, name, "memberLimit", "ownerId", "deletedAt" FROM "Organization" WHERE slug = ${slug} FOR NO KEY UPDATE
       `
       if (!organization) reject("Empresa não encontrada.", 404)
       const organizationId = organization.id
       const memberLimit = companySeatLimit(organization.memberLimit)
       const now = new Date()
+      if (input.action === "restoreCompany") {
+        if (organization.ownerId !== user.id || !organization.deletedAt) reject("Empresa não encontrada.", 404)
+        if (organization.deletedAt <= getTrashRetentionCutoff(now) || organization.deletedAt.toISOString() !== input.deletedAt) {
+          reject("O prazo de recuperação expirou ou a empresa foi alterada.", 409)
+        }
+        await lockCompanyOwners(tx, [user.id])
+        const plan = await getCompanyOwnerPlan(tx, user.id)
+        await tx.organization.update({ where: { id: organizationId }, data: { deletedAt: null, deletedById: null } })
+        if (!plan?.activeCompanyId) await tx.user.update({ where: { id: user.id }, data: { activeCompanyId: organizationId } })
+        return { slug }
+      }
+      if (organization.deletedAt) reject("Empresa não encontrada.", 404)
       if (input.action === "acceptDirect" || input.action === "declineDirect") {
         const invite = await tx.organizationInvite.findFirst({ where: { organizationId, id: input.id, targetUserId: user.id, expiresAt: { gt: now } } })
         if (!invite) reject("Convite inválido ou expirado.", 404)
@@ -233,6 +275,20 @@ export async function POST(request: NextRequest, context: Context) {
         await requireCompanyEdits(tx, organization, actor.role)
       }
       switch (input.action) {
+        case "trash":
+          await requireCompanyEdits(tx, organization, actor.role)
+          return changeCompanyTrash(tx, { organizationId, role: actor.role, userId: user.id }, user.name, input)
+        case "deleteCompany": {
+          if (!owner || organization.ownerId !== user.id) reject("Somente o proprietário pode excluir a empresa.", 403)
+          if (input.confirmation !== organization.name) reject("Digite o nome exato da empresa.")
+          await lockCompanyOwners(tx, [user.id])
+          await requireCompanyEdits(tx, organization, actor.role)
+          await tx.organization.update({ where: { id: organizationId }, data: { deletedAt: now, deletedById: user.id } })
+          await tx.user.updateMany({ where: { id: user.id, activeCompanyId: organizationId }, data: { activeCompanyId: null } })
+          await tx.organizationInvite.deleteMany({ where: { organizationId } })
+          await tx.organizationInviteLink.deleteMany({ where: { organizationId } })
+          return { deletedAt: now }
+        }
         case "activate":
           if (!owner) reject("Somente o proprietário pode ativar a empresa.", 403)
           await lockCompanyOwners(tx, [user.id])

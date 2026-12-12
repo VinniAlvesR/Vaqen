@@ -5,13 +5,14 @@ import WorkTargetPicker from "@/components/WorkTargetPicker"
 
 type Template = { id: string; name: string }
 type Props = {
+  className?: string
   company?: string
   source?: { id: string; name: string; description?: string | null; entity: "project" | "task" }
   canPublish?: boolean
   parent?: { project?: string; task?: string }
 }
 
-export default function WorkReuse({ company, source, canPublish, parent }: Props) {
+export default function WorkReuse({ className, company, source, canPublish, parent }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const pending = useRef(false)
   const [mode, setMode] = useState<"duplicate" | "saveTemplate" | "applyTemplate">("duplicate")
@@ -37,7 +38,7 @@ export default function WorkReuse({ company, source, canPublish, parent }: Props
     }
   }
   const choices = kind === "project" ? catalog?.projects : catalog?.checklists
-  return <div className="flex flex-wrap gap-2">
+  return <div className={`flex flex-wrap gap-2 ${className ?? ""}`}>
     {source ? <>
       <button className="vq-btn-secondary" onClick={() => open("duplicate")}>{source.entity === "task" ? "Duplicar tarefa" : "Duplicar projeto"}</button>
       {canPublish && <button className="vq-btn-secondary" onClick={() => open("saveTemplate")}>Salvar como modelo</button>}

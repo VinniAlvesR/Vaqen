@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { projectVisibility, taskVisibility } from "@/lib/workspace-visibility"
 import { Prisma } from "@/generated/prisma/client"
 import { z } from "zod"
 import { prisma } from "@/lib/prisma"
@@ -17,7 +18,7 @@ const querySchema = z.object({
   status: z.string().max(40).optional(),
   priority: z.string().max(40).optional(),
   due: z.enum(["overdue", "today", "no-date", "recent"]).optional(),
-  lifecycle: z.enum(["active", "archived", "all"]).default("active"),
+  lifecycle: z.enum(["active", "completed", "archived", "all"]).default("active"),
   groupBy: z.enum(["project", "client", "none"]).default("project"),
   sort: z.enum(["custom", "dueDate", "priority", "createdAt", "updatedAt"]).default("custom"),
   viewId: z.string().min(1).optional(),
@@ -81,18 +82,10 @@ export async function GET(request: NextRequest) {
   if (!parsed.success) return validationError("Filtros inválidos")
   const input = parsed.data
   const { start, end } = dayBounds()
-  const activeProject = input.lifecycle === "active" ? { archivedAt: null } : input.lifecycle === "archived" ? { archivedAt: { not: null } } : {}
-  const activeClient = input.lifecycle === "active" ? { archivedAt: null } : input.lifecycle === "archived" ? { archivedAt: { not: null } } : {}
-
+  const projectScope = projectVisibility(userId, input.lifecycle)
   const where: Prisma.TaskWhereInput = {
-    userId,
-    deletedAt: null,
-    ...(input.lifecycle === "active" ? { AND: [{ OR: [
-      { projectId: null },
-      { project: { is: { deletedAt: null, archivedAt: null, OR: [{ clientId: null }, { client: { is: { deletedAt: null, archivedAt: null } } }] } } },
-    ] }] } : {}),
-    ...(input.lifecycle === "archived" ? { project: { is: { deletedAt: null, OR: [{ archivedAt: { not: null } }, { client: { is: { archivedAt: { not: null } } } }] } } } : {}),
-    ...(input.clientId ? { project: { is: { clientId: input.clientId, deletedAt: null } } } : {}),
+    userId, deletedAt: null,
+    AND: [taskVisibility(userId, input.lifecycle, input.clientId)],
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.status ? { status: input.status } : input.due === "recent" ? { completedAt: { not: null, gte: new Date(Date.now() - 14 * 86400000) } } : { completedAt: null }),
     ...(input.priority ? { priority: input.priority } : {}),
@@ -112,19 +105,18 @@ export async function GET(request: NextRequest) {
     ? [{ priority: "desc" }, { id: "asc" }]
     : [{ [input.sort]: input.sort === "createdAt" || input.sort === "updatedAt" ? "desc" : "asc" }, { id: "asc" }]
 
-  const [subscription, clients, taskRows, activeClients, activeProjects, openTasks, overdueTasks] = await Promise.all([
+  const [subscription, clients, projects, taskRows, activeClients, activeProjects, openTasks, overdueTasks] = await Promise.all([
     prisma.subscription.findUnique({ where: { userId } }),
     prisma.client.findMany({
-      where: { userId, deletedAt: null, ...activeClient },
-      select: {
-        id: true, name: true, archivedAt: true, position: true,
-        projects: {
-          where: { deletedAt: null, ...activeProject },
-          select: { id: true, name: true, archivedAt: true, completedAt: true, position: true, _count: { select: { tasks: { where: { deletedAt: null, completedAt: null } } } } },
-          orderBy: [{ position: "asc" }, { name: "asc" }],
-        },
-      },
-      orderBy: [{ position: "asc" }, { name: "asc" }],
+      where: { userId, deletedAt: null, ...(input.lifecycle === "active" ? { archivedAt: null } : {}) },
+      select: { id: true, name: true, archivedAt: true, position: true },
+      orderBy: [{ position: "asc" }, { name: "asc" }, { id: "asc" }],
+    }),
+    prisma.project.findMany({
+      where: projectScope,
+      select: { id: true, clientId: true, name: true, archivedAt: true, completedAt: true, position: true,
+        _count: { select: { tasks: { where: { userId, deletedAt: null, completedAt: null } } } } },
+      orderBy: [{ position: "asc" }, { name: "asc" }, { id: "asc" }],
     }),
     prisma.task.findMany({
       where, take: input.limit + 1,
@@ -133,30 +125,35 @@ export async function GET(request: NextRequest) {
       include: { project: { select: { id: true, name: true, client: { select: { id: true, name: true } } } } },
     }),
     prisma.client.count({ where: { userId, deletedAt: null, archivedAt: null } }),
-    prisma.project.count({ where: { userId, deletedAt: null, archivedAt: null, completedAt: null } }),
-    prisma.task.count({ where: { userId, deletedAt: null, completedAt: null } }),
-    prisma.task.count({ where: { userId, deletedAt: null, completedAt: null, dueDate: { lt: start } } }),
+    prisma.project.count({ where: projectVisibility(userId, "active") }),
+    prisma.task.count({ where: { userId, deletedAt: null, completedAt: null, AND: [taskVisibility(userId, "active")] } }),
+    prisma.task.count({ where: { userId, deletedAt: null, completedAt: null, AND: [taskVisibility(userId, "active")], dueDate: { lt: start } } }),
   ])
 
   const hasMore = taskRows.length > input.limit
   const visibleTasks = hasMore ? taskRows.slice(0, input.limit) : taskRows
-  const tree = clients.map((client) => ({
-    id: client.id,
-    name: client.name,
-    position: client.position,
-    archivedAt: client.archivedAt?.toISOString() ?? null,
-    openTasks: client.projects.reduce((total, project) => total + project._count.tasks, 0),
-    projects: client.projects.map((project) => ({
-      id: project.id, name: project.name, position: project.position,
-      archivedAt: project.archivedAt?.toISOString() ?? null,
-      completedAt: project.completedAt?.toISOString() ?? null,
-      openTasks: project._count.tasks,
-    })),
-  }))
+  const byClient = new Map<string | null, typeof projects>()
+  for (const project of projects) {
+    const group = byClient.get(project.clientId) ?? []
+    group.push(project)
+    byClient.set(project.clientId, group)
+  }
+  const serialize = (project: typeof projects[number]) => ({
+    id: project.id, name: project.name, position: project.position,
+    archivedAt: project.archivedAt?.toISOString() ?? null, completedAt: project.completedAt?.toISOString() ?? null,
+    openTasks: project._count.tasks,
+  })
+  const tree = clients.flatMap((client) => {
+    const items = byClient.get(client.id) ?? []
+    if (!items.length && (input.lifecycle === "completed" || (input.lifecycle === "archived" && !client.archivedAt))) return []
+    return [{ ...client, archivedAt: client.archivedAt?.toISOString() ?? null,
+      openTasks: items.reduce((sum, item) => sum + item._count.tasks, 0), projects: items.map(serialize) }]
+  })
 
   return NextResponse.json({
     access: { pro: Boolean(subscription && hasProAccess(subscription)) },
     tree,
+    unassignedProjects: (byClient.get(null) ?? []).map(serialize),
     tasks: visibleTasks.map((task) => ({
       id: task.id, title: task.title, description: task.description, status: task.status, priority: task.priority,
       dueDate: task.dueDate?.toISOString() ?? null, completedAt: task.completedAt?.toISOString() ?? null,

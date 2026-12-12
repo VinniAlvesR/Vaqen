@@ -3,7 +3,7 @@ import type { Prisma } from "@/generated/prisma/client"
 import { canManageCompany } from "@/lib/company-permissions"
 
 type CompanyRole = "OWNER" | "ADMIN" | "MEMBER"
-type ReadScope = { organizationId: string; userId: string; role: CompanyRole }
+export type ReadScope = { organizationId: string; userId: string; role: CompanyRole }
 type Transaction = Prisma.TransactionClient
 const pageSize = 30
 
@@ -17,6 +17,8 @@ export const companyReadQuery = z.object({
   status: z.enum(["open", "completed", "overdue"]).optional(),
   dueFrom: z.iso.date().optional(),
   dueTo: z.iso.date().optional(),
+  lifecycle: z.enum(["active", "completed", "archived", "all"]).optional(),
+  shortcut: z.enum(["mine", "unassigned", "overdue", "today", "undated"]).optional(),
   archived: z.enum(["true", "false"]).optional(),
   bucket: z.enum(["overdue", "today", "future", "undated"]).default("today"),
 }).refine((query) => !query.dueFrom || !query.dueTo || query.dueFrom <= query.dueTo)
@@ -31,7 +33,8 @@ function page<T>(rows: T[], key: (row: T) => string) {
 export function visibleProjects(scope: ReadScope): Prisma.OrganizationRecordWhereInput {
   return {
     organizationId: scope.organizationId,
-    type: "PROJECT",
+    type: "PROJECT", deletedAt: null,
+    NOT: { parent: { is: { deletedAt: { not: null } } } },
     ...(!canManageCompany(scope.role) ? {
       OR: [
         { visibility: "INTERNAL" },
@@ -45,6 +48,8 @@ function visibleRecords(scope: ReadScope): Prisma.OrganizationRecordWhereInput {
   const projects = visibleProjects(scope)
   return {
     organizationId: scope.organizationId,
+    deletedAt: null,
+    NOT: { parent: { is: { deletedAt: { not: null } } } },
     OR: [
       { type: "CLIENT" },
       projects,
@@ -72,7 +77,7 @@ async function projectPermissions(tx: Transaction, scope: ReadScope, projectId: 
 export async function readCompanyDirectory(tx: Transaction, scope: ReadScope, query: Query, view: "work" | "clients" | "projects" = "work") {
   if (query.parentId) {
     const client = await tx.organizationRecord.findFirst({
-      where: { organizationId: scope.organizationId, id: query.parentId, type: "CLIENT" },
+      where: { organizationId: scope.organizationId, id: query.parentId, type: "CLIENT", deletedAt: null },
       select: { id: true },
     })
     if (!client) return null
@@ -86,25 +91,49 @@ export async function readCompanyDirectory(tx: Transaction, scope: ReadScope, qu
         { type: "CLIENT" },
         { ...projects, ...(!query.q ? { parentId: null } : {}) },
       ]
-  if (query.archived !== "true") {
-    for (const item of candidates) {
+  const lifecycle = query.lifecycle ?? (query.archived === "true" ? "all" : "active")
+  for (const item of candidates) {
+    if (lifecycle === "all") continue
+    if (item.type === "CLIENT") {
+      if (lifecycle === "completed" || lifecycle === "archived") {
+        const matching = { ...projects, ...(lifecycle === "completed" ? { completedAt: { not: null }, archivedAt: null } : { archivedAt: { not: null } }) }
+        if (lifecycle === "archived") item.OR = [{ archivedAt: { not: null } }, { children: { some: matching } }]
+        else { item.archivedAt = null; item.children = { some: matching } }
+      } else item.archivedAt = null
+    } else if (lifecycle === "archived") {
+      item.AND = [{ OR: [{ archivedAt: { not: null } }, { parent: { is: { archivedAt: { not: null } } } }] }]
+    } else {
       item.archivedAt = null
-      if (item.type === "PROJECT") {
-        item.AND = [{ OR: [{ parentId: null }, { parent: { is: { archivedAt: null } } }] }]
-      }
+      item.completedAt = lifecycle === "completed" ? { not: null } : null
+      item.AND = [{ OR: [{ parentId: null }, { parent: { is: { archivedAt: null } } }] }]
     }
   }
   const result = page(await tx.organizationRecord.findMany({
     where: {
       organizationId: scope.organizationId,
-      OR: candidates,
+      deletedAt: null, OR: candidates,
       ...(query.q ? { name: { contains: query.q, mode: "insensitive" } } : {}),
       ...(query.cursor ? { id: { gt: query.cursor } } : {}),
     },
     orderBy: { id: "asc" },
     take: pageSize + 1,
   }), (item) => item.id)
-  return { records: result.items, nextCursor: result.nextCursor }
+  const ids = result.items.filter(item => item.type === "PROJECT").map(item => item.id)
+  const manager = canManageCompany(scope.role)
+  const [progress, memberships] = await Promise.all([
+    ids.length ? tx.organizationRecord.groupBy({
+      by: ["projectId"], where: { organizationId: scope.organizationId, projectId: { in: ids }, type: "TASK", deletedAt: null, archivedAt: null },
+      _count: { _all: true, completedAt: true },
+    }) : [],
+    !manager && ids.length ? tx.organizationProjectMember.findMany({
+      where: { organizationId: scope.organizationId, projectId: { in: ids }, userId: scope.userId, role: "LEAD" },
+      select: { projectId: true },
+    }) : [],
+  ])
+  const counts = new Map(progress.map(row => [row.projectId, { total: row._count._all, completed: row._count.completedAt }]))
+  const led = new Set(memberships.map(row => row.projectId))
+  return { records: result.items.map(item => ({ ...item, canManage: manager || led.has(item.id),
+    progress: item.type === "PROJECT" ? counts.get(item.id) ?? { total: 0, completed: 0 } : undefined })), nextCursor: result.nextCursor }
 }
 
 export async function readCompanyPeople(tx: Transaction, scope: ReadScope, query: Query) {
@@ -130,6 +159,10 @@ export async function readCompanyRecord(tx: Transaction, scope: ReadScope, id: s
   const permissions = record.type === "CLIENT"
     ? { canManage: canManageCompany(scope.role), canEdit: true }
     : await projectPermissions(tx, scope, record.projectId ?? record.id)
+  if (record.type === "CLIENT") {
+    const directory = await readCompanyDirectory(tx, scope, { ...query, parentId: id }, "projects")
+    return { ...permissions, record: serializeRecord(record), children: directory?.records ?? [], nextCursor: directory?.nextCursor ?? null }
+  }
   const result = page(await tx.organizationRecord.findMany({
     where: {
       AND: [
@@ -145,7 +178,12 @@ export async function readCompanyRecord(tx: Transaction, scope: ReadScope, id: s
     orderBy: { id: "asc" },
     take: pageSize + 1,
   }), (item) => item.id)
-  return { ...permissions, record: serializeRecord(record), children: result.items.map(serializeRecord), nextCursor: result.nextCursor }
+  const project = record.projectId && await tx.organizationRecord.findFirst({
+    where: { id: record.projectId, organizationId: scope.organizationId }, select: { completedAt: true, archivedAt: true },
+  })
+  const locked = Boolean(project && (project.completedAt || project.archivedAt))
+  return { ...permissions, canEdit: permissions.canEdit && !locked, record: serializeRecord(record),
+    children: result.items.map(serializeRecord), nextCursor: result.nextCursor }
 }
 
 async function readEvents(tx: Transaction, organizationId: string, record: Prisma.OrganizationEventWhereInput, cursor?: string) {
@@ -178,14 +216,14 @@ export async function readCompanyHistory(tx: Transaction, scope: ReadScope, id: 
 }
 
 function taskFilters(scope: ReadScope, projectId: string, query: Query): Prisma.OrganizationRecordWhereInput {
-  const person = query.person === "me" ? scope.userId : query.person
+  const person = query.shortcut === "mine" || query.person === "me" ? scope.userId : query.shortcut === "unassigned" ? "unassigned" : query.person
   const end = query.dueTo ? new Date(query.dueTo) : null
   if (end) end.setUTCDate(end.getUTCDate() + 1)
   return {
     organizationId: scope.organizationId,
     projectId,
-    type: "TASK",
-    ...(query.archived !== "true" ? { archivedAt: null } : {}),
+    type: "TASK", deletedAt: null,
+    ...(query.lifecycle === "archived" ? { archivedAt: { not: null } } : query.lifecycle === "all" || query.archived === "true" ? {} : { archivedAt: null }),
     ...(query.q ? { name: { contains: query.q, mode: "insensitive" } } : {}),
     ...(query.cursor ? { id: { gt: query.cursor } } : {}),
     ...(query.phaseId ? { phaseId: query.phaseId === "unassigned" ? null : query.phaseId } : {}),
@@ -193,8 +231,10 @@ function taskFilters(scope: ReadScope, projectId: string, query: Query): Prisma.
       OR: [{ assigneeId: person }, { collaborators: { some: { userId: person } } }],
     } : {}),
     ...(query.status ? { completedAt: query.status === "completed" ? { not: null } : null } : {}),
-    dueDate: {
-      ...(query.status === "overdue" ? { lt: startOfBusinessDate() } : {}),
+    ...(query.shortcut ? { completedAt: null } : {}),
+    dueDate: query.shortcut === "undated" ? null : {
+      ...(query.shortcut === "today" ? { gte: startOfBusinessDate(), lt: new Date(startOfBusinessDate().getTime() + 86400000) } : {}),
+      ...(query.status === "overdue" || query.shortcut === "overdue" ? { lt: startOfBusinessDate() } : {}),
       ...(query.dueFrom ? { gte: new Date(query.dueFrom) } : {}),
       ...(end ? { lte: new Date(end.getTime() - 1) } : {}),
     },
@@ -211,28 +251,31 @@ function startOfBusinessDate() {
 function activeCompanyProjects(scope: ReadScope): Prisma.OrganizationRecordWhereInput {
   return {
     ...visibleProjects(scope),
-    archivedAt: null,
+    archivedAt: null, completedAt: null,
     AND: [{ OR: [{ parentId: null }, { parent: { is: { archivedAt: null } } }] }],
   }
 }
 
 export async function readCompanyOverview(tx: Transaction, scope: ReadScope) {
-  const projects = activeCompanyProjects(scope)
+  // Resolve access once, instead of repeating a correlated membership and
+  // ancestor query for every task in every aggregate.
+  const projects = await tx.organizationRecord.findMany({ where: activeCompanyProjects(scope), select: { id: true } })
+  if (!projects.length) return { activeProjects: 0, overdue: 0, unassigned: 0, milestones: [] }
+  const projectId = { in: projects.map(item => item.id) }
   const tasks: Prisma.OrganizationRecordWhereInput = {
-    organizationId: scope.organizationId, type: "TASK", archivedAt: null, completedAt: null,
-    project: { is: projects },
+    organizationId: scope.organizationId, type: "TASK", deletedAt: null, archivedAt: null, completedAt: null,
+    projectId,
   }
-  const [activeProjects, overdue, unassigned, milestones] = await Promise.all([
-    tx.organizationRecord.count({ where: projects }),
+  const [overdue, unassigned, milestones] = await Promise.all([
     tx.organizationRecord.count({ where: { ...tasks, dueDate: { lt: startOfBusinessDate() } } }),
     tx.organizationRecord.count({ where: { ...tasks, assigneeId: null } }),
     tx.organizationProjectMilestone.findMany({
-      where: { organizationId: scope.organizationId, completedAt: null, project: { is: projects } },
+      where: { organizationId: scope.organizationId, completedAt: null, projectId },
       select: { id: true, name: true, dueDate: true, project: { select: { id: true, name: true } } },
       orderBy: [{ dueDate: "asc" }, { id: "asc" }], take: 8,
     }),
   ])
-  return { activeProjects, overdue, unassigned, milestones }
+  return { activeProjects: projects.length, overdue, unassigned, milestones }
 }
 
 export async function readCompanyQueue(tx: Transaction, scope: ReadScope, query: Query) {
@@ -241,7 +284,7 @@ export async function readCompanyQueue(tx: Transaction, scope: ReadScope, query:
   const deadlines = { overdue: { lt: today }, today: { gte: today, lt: tomorrow }, future: { gte: tomorrow }, undated: null }
   const result = page(await tx.organizationRecord.findMany({
     where: {
-      organizationId: scope.organizationId, type: "TASK", archivedAt: null,
+      organizationId: scope.organizationId, type: "TASK", deletedAt: null, archivedAt: null,
       completedAt: query.status === "completed" ? { not: null } : null,
       project: { is: activeCompanyProjects(scope) },
       OR: [{ assigneeId: scope.userId }, { collaborators: { some: { userId: scope.userId } } }],
@@ -249,17 +292,23 @@ export async function readCompanyQueue(tx: Transaction, scope: ReadScope, query:
       ...(query.q ? { name: { contains: query.q, mode: "insensitive" } } : {}),
       ...(query.cursor ? { id: { gt: query.cursor } } : {}),
     },
-    select: { id: true, name: true, dueDate: true, assigneeId: true, project: { select: { id: true, name: true } } },
+    select: { id: true, name: true, dueDate: true, version: true, completedAt: true, assigneeId: true,
+      project: { select: { id: true, name: true, projectMembers: { where: { userId: scope.userId }, select: { role: true } } } } },
     orderBy: { id: "asc" }, take: pageSize + 1,
   }), (item) => item.id)
   return {
-    items: result.items.map(({ assigneeId, ...item }) => ({ ...item, responsibility: assigneeId === scope.userId ? "ASSIGNEE" : "COLLABORATOR" })),
+    items: result.items.map(({ assigneeId, project, ...item }) => ({
+      ...item, project: project ? { id: project.id, name: project.name } : null,
+      canEdit: canManageCompany(scope.role) || Boolean(project?.projectMembers.length),
+      canManage: canManageCompany(scope.role) || project?.projectMembers[0]?.role === "LEAD",
+      responsibility: assigneeId === scope.userId ? "ASSIGNEE" : "COLLABORATOR",
+    })),
     nextCursor: result.nextCursor,
   }
 }
 
 async function projectSummary(tx: Transaction, organizationId: string, projectId: string) {
-  const where = { organizationId, projectId, type: "TASK", archivedAt: null } as const
+  const where = { organizationId, projectId, type: "TASK", deletedAt: null, archivedAt: null } as const
   const [totals, completed, overdue, unassigned] = await Promise.all([
     tx.organizationRecord.groupBy({ by: ["phaseId"], where, _count: { _all: true } }),
     tx.organizationRecord.groupBy({ by: ["phaseId"], where: { ...where, completedAt: { not: null } }, _count: { _all: true } }),
@@ -296,10 +345,10 @@ export async function readCompanyProject(tx: Transaction, scope: ReadScope, proj
     }) : null,
   ])
   const lead = leader ? { userId: leader.userId, name: leader.member.user.name } : null
-  const common = { project, ...permissions, phases, milestones, totalMembers, lead, members: [], records: [], events: [], nextCursor: null }
+  const common = { project, ...permissions, canEdit: permissions.canEdit && !project.completedAt && !project.archivedAt, phases, milestones, totalMembers, lead, members: [], records: [], events: [], nextCursor: null }
   if (query.tab === "overview") return { ...common, summary: await projectSummary(tx, organizationId, projectId) }
   if (query.tab === "history") {
-    return { ...common, ...await readEvents(tx, organizationId, { record: { OR: [{ id: projectId }, { projectId }] } }, query.cursor) }
+    return { ...common, ...await readEvents(tx, organizationId, { record: { AND: [visibleRecords(scope), { OR: [{ id: projectId }, { projectId }] }] } }, query.cursor) }
   }
   if (query.tab === "team") {
     const result = page(await tx.organizationProjectMember.findMany({

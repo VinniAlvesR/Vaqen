@@ -8,6 +8,9 @@ import { useReadLane } from "@/hooks/useReadLane"
 import { readCompanyList } from "@/lib/company-list-client"
 import PageHeader from "@/components/PageHeader"
 import CompanyInvitations, { CompanyInviteEntry } from "@/components/CompanyInvitations"
+import { authClient } from "@/lib/auth-client"
+import { useConfirm } from "@/components/ConfirmDialog"
+import TrashPage from "@/app/trash/page"
 import CompanyAccessNotice from "@/components/CompanyAccessNotice"
 import { CompanyNav, CompanyOverview, CompanyProject, CompanyQueue, CompanyWork } from "@/components/CompanyProjects"
 import type { CompanyAccess, CompanyCreateBlocked } from "@/types/company-plan"
@@ -33,13 +36,15 @@ const roles = { OWNER: "Proprietário", ADMIN: "Administrador", MEMBER: "Membro"
 async function request<T>(url: string, input?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, input ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) } : { cache: "no-store", signal })
   const data = await response.json()
-  if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : data.error?.message ?? "Não foi possível concluir a operação.")
+  if (!response.ok) throw Object.assign(new Error(typeof data.error === "string" ? data.error : data.error?.message ?? "Não foi possível concluir a operação."), { code: data.code })
   return data
 }
 
 export default function CompanyPage() {
   const params = useParams<{ path?: string[] }>()
   const path = params.path ?? []
+  if (path.length === 2 && path[1] === "trash") return <TrashPage key={path[0]} />
+
   const [slug, section = "work", projectId, extra] = path
   if (slug && (section === "work" || section === "clients" || section === "projects") && !projectId) {
     return <Suspense fallback={<main className="vq-page">Carregando trabalho…</main>}><CompanyWork key={`${slug}/${section}`} slug={slug} view={section} /></Suspense>
@@ -70,6 +75,10 @@ function CompanyScreenContent({ path, auth }: { path: string[]; auth: ReturnType
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const [ready, setReady] = useState("")
+  const confirm = useConfirm()
+  const [notice, setNotice] = useState("")
+  const [reauth, setReauth] = useState(false)
+  const [removed, setRemoved] = useState<Array<{ name: string; slug: string; deletedAt: string; expiresAt: string }>>([])
   const base = slug ? `/api/companies/${encodeURIComponent(slug)}` : "/api/companies"
   const pageKey = `${base}/${section}`
   const read = useReadLane(pageKey)
@@ -82,6 +91,9 @@ function CompanyScreenContent({ path, auth }: { path: string[]; auth: ReturnType
         if (!signal.aborted) setData(result)
       } else {
         const result = await readCompanyList(userId, signal)
+        void request<{ companies: typeof removed }>("/api/companies/deleted", undefined, signal)
+          .then(res => { if (!signal.aborted) setRemoved(res.companies) })
+          .catch(() => { if (!signal.aborted) setError("Não foi possível consultar empresas excluídas.") })
         if (signal.aborted) return
         setCompanies(result.companies)
         setCanCreate(result.canCreate)
@@ -112,16 +124,20 @@ function CompanyScreenContent({ path, auth }: { path: string[]; auth: ReturnType
     setError("")
     try {
       const result = await request<{ slug?: string }>(targetSlug ? `/api/companies/${encodeURIComponent(targetSlug)}` : base, input)
-      if (input.action === "accept" || input.action === "create") {
+      if (input.action === "deleteCompany") {
+        router.replace("/companies?removed=1")
+      } else if (input.action === "accept" || input.action === "create") {
         router.push(`/companies/${result.slug ?? slug}/overview`)
       } else if (input.action === "remove" && input.userId === data?.userId) {
         router.push("/companies")
       } else {
         await load()
+        if (input.action === "restoreCompany") setNotice("Empresa restaurada. Confira o acesso em Meus espaços.")
       }
       window.dispatchEvent(new Event("vaqen:companies-changed"))
       return true
     } catch (cause) {
+      if (cause instanceof Error && "code" in cause && cause.code === "RECENT_AUTH_REQUIRED") setReauth(true)
       setError(cause instanceof Error ? cause.message : "Não foi possível concluir a operação.")
       return false
     } finally { setBusy(false) }
@@ -153,6 +169,21 @@ function CompanyScreenContent({ path, auth }: { path: string[]; auth: ReturnType
               setError(cause instanceof Error ? cause.message : "Não foi possível carregar mais membros.")
             }
           }} />}
+          {section === "settings" && data.role === "OWNER" && data.access.mode === "active" &&
+            <section className="vq-company-compact vq-mobile-compact-card vq-surface space-y-3 p-4">
+              <h2 className="font-semibold">Excluir empresa</h2>
+              <p className="vq-muted text-sm">As {data.totalMembers} pessoas da equipe perderão o acesso aos clientes, projetos e tarefas. Os convites serão cancelados. Sua assinatura e as contas pessoais não serão excluídas.</p>
+              {reauth && <button type="button" className="vq-btn-secondary" onClick={async () => {
+                const result = await authClient.signOut()
+                if (result.error) { setError("Não foi possível sair da conta."); return }
+                router.replace("/auth/login?" + new URLSearchParams({ callbackURL: "/companies/" + slug + "/settings" }))
+              }}>Entrar novamente</button>}
+              <button type="button" className="vq-btn-danger" onClick={async () => {
+                if (await confirm({ title: "Excluir esta empresa?", variant: "danger", confirmationText: data.organization.name,
+                  description: "O espaço será ocultado para toda a equipe. Você terá 30 dias para restaurá-lo em Gerenciar espaços. Convites não serão recuperados. É necessário ter entrado na conta nos últimos 10 minutos.",
+                  confirmLabel: "Excluir empresa" })) await send({ action: "deleteCompany", confirmation: data.organization.name })
+              }}>Excluir empresa</button>
+            </section>}
         </fieldset>
       ) : (
         <div className="space-y-4">
@@ -184,6 +215,19 @@ function CompanyScreenContent({ path, auth }: { path: string[]; auth: ReturnType
           </div> : createBlocked === "company_limit" ? <p className="text-sm text-[var(--muted)]">Seu Pro inclui uma empresa ativa por vez. Participar de outras empresas não usa essa vaga.</p>
             : createBlocked === "email_unverified" ? <p>Verifique seu e-mail antes de criar uma empresa.</p> : null}
         </section>
+        {notice && <p role="status" className="text-sm">{notice}</p>}
+        {removed.length > 0 && <section className="vq-company-compact vq-mobile-compact-card vq-surface space-y-3 p-4">
+          <h2 className="font-semibold">Empresas excluídas</h2>
+          <p className="vq-muted text-sm">Somente você pode recuperar estes espaços. Se já houver uma empresa ativa ou se o Pro vencer, o espaço volta em modo de consulta.</p>
+          {removed.map(item => <div key={item.slug} className="vq-company-row flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1"><p className="break-words font-medium">{item.name}</p><p className="vq-muted text-sm">Recupere até {new Date(item.expiresAt).toLocaleString("pt-BR")}</p></div>
+            <button type="button" disabled={busy} className="vq-btn-secondary" onClick={async () => {
+              if (await confirm({ title: "Restaurar empresa?", description: item.name + " voltará a aparecer para os membros da equipe. Os convites anteriores continuarão inválidos.", variant: "primary", confirmLabel: "Restaurar" })) {
+                await send({ action: "restoreCompany", deletedAt: item.deletedAt }, item.slug)
+              }
+            }}>Restaurar</button>
+          </div>)}
+        </section>}
         <Suspense fallback={<p>Carregando convites…</p>}><CompanyInvitations companies={companies} /></Suspense>
         </div>
       )}

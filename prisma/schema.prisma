@@ -162,6 +162,8 @@ enum OrganizationProjectRole {
 }
 
 model Organization {
+  deletedAt DateTime?
+  deletedById String?
   workTemplates CompanyWorkTemplate[]
   inviteLinks OrganizationInviteLink[]
   id String @id @default(cuid())
@@ -177,6 +179,7 @@ model Organization {
   events OrganizationEvent[]
 
   @@index([ownerId])
+  @@index([deletedAt])
 }
 
 model OrganizationMember {
@@ -237,6 +240,8 @@ model OrganizationInviteLink {
 }
 
 model OrganizationRecord {
+  deletedAt DateTime?
+  deletedById String?
   id String @id @default(cuid())
   organizationId String
   type OrganizationRecordType
@@ -269,6 +274,8 @@ model OrganizationRecord {
 
   @@unique([organizationId, id])
   @@index([organizationId, parentId])
+  @@index([organizationId, deletedAt])
+  @@index([deletedAt])
   @@index([organizationId, parentId, id])
   @@index([organizationId, type, id])
   @@index([organizationId, projectId, type, id])

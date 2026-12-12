@@ -3,7 +3,7 @@
 import WorkReuse from "@/components/WorkReuse"
 
 import Link from "next/link"
-import { FormEvent, useState } from "react"
+import { FormEvent, useEffect, useState } from "react"
 import { Archive, CheckCircle2, Edit3, FileText, Plus, RotateCcw, Trash2, X } from "lucide-react"
 import TaskDetailTabs from "@/components/work/TaskDetailTabs"
 import type { WorkspaceEntity } from "@/types/workspace"
@@ -60,9 +60,31 @@ function List({ title, rows, label, entity }: { title: string; rows: Array<Recor
 
 function EditForm({ entity, data, onCancel, onSaved }: { entity: WorkspaceEntity; data: Record<string, unknown>; onCancel(): void; onSaved(): void }) {
   const [busy, setBusy] = useState(false); const [error, setError] = useState("")
-  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); setBusy(true); setError(""); const values = Object.fromEntries(new FormData(event.currentTarget).entries()); const payload = entity === "client" ? { id: data.id, name: values.name, email: values.email, phone: values.phone, company: values.company } : entity === "project" ? { id: data.id, name: values.name, clientId: data.clientId || null, status: values.status, priority: values.priority, startDate: dateValue(data.startDate), dueDate: values.dueDate || null, description: values.description, projectValueCents: data.projectValueCents || null, commercialStatus: data.commercialStatus || null, internalNotes: data.internalNotes || null } : { id: data.id, title: values.name, projectId: data.projectId || null, status: values.status, priority: values.priority, dueDate: values.dueDate || null, description: values.description }; const response = await fetch(`/api/${entity}s`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); setBusy(false); if (response.ok) onSaved(); else { const body = await response.json().catch(() => null); setError(body?.error?.message || "Não foi possível salvar.") } }
-  return <form onSubmit={submit} className="mt-5 space-y-3 rounded-2xl border border-[var(--border)] p-4"><Field label={entity === "task" ? "Título" : "Nome"} name="name" value={String(data.name || data.title || "")} required/>{entity === "client" ? <><Field label="Email" name="email" type="email" value={String(data.email || "")}/><Field label="Telefone" name="phone" value={String(data.phone || "")}/><Field label="Empresa" name="company" value={String(data.company || "")}/></> : <><Field label="Situação" name="status" value={String(data.status || "Pendente")}/><Field label="Prioridade" name="priority" value={String(data.priority || "Média")}/><Field label="Prazo" name="dueDate" type="date" value={dateValue(data.dueDate)}/><label className="block text-sm font-medium">Descrição<textarea name="description" defaultValue={String(data.description || "")} rows={4} className={inputClass}/></label></>}{error ? <p className="text-sm text-red-600">{error}</p> : null}<div className="flex gap-2"><button disabled={busy} className="vq-btn-primary">{busy ? "Salvando..." : "Salvar"}</button><button type="button" onClick={onCancel} className="vq-btn-secondary">Cancelar</button></div></form>
+  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); setBusy(true); setError(""); const values = Object.fromEntries(new FormData(event.currentTarget).entries()); const payload = entity === "client" ? { id: data.id, name: values.name, email: values.email, phone: values.phone, company: values.company } : entity === "project" ? { id: data.id, name: values.name, clientId: values.clientId === undefined ? data.clientId || null : values.clientId || null, status: values.status, priority: values.priority, startDate: dateValue(data.startDate), dueDate: values.dueDate || null, description: values.description, projectValueCents: data.projectValueCents || null, commercialStatus: data.commercialStatus || null, internalNotes: data.internalNotes || null } : { id: data.id, title: values.name, projectId: data.projectId || null, status: values.status, priority: values.priority, dueDate: values.dueDate || null, description: values.description }; const response = await fetch(`/api/${entity}s`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); setBusy(false); if (response.ok) onSaved(); else { const body = await response.json().catch(() => null); setError(body?.error?.message || "Não foi possível salvar.") } }
+  return <form onSubmit={submit} className="mt-5 space-y-3 rounded-2xl border border-[var(--border)] p-4"><Field label={entity === "task" ? "Título" : "Nome"} name="name" value={String(data.name || data.title || "")} required/>{entity === "client" ? <><Field label="Email" name="email" type="email" value={String(data.email || "")}/><Field label="Telefone" name="phone" value={String(data.phone || "")}/><Field label="Empresa" name="company" value={String(data.company || "")}/></> : <>{entity === "project" && <ClientField data={data}/>}<Field label="Situação" name="status" value={String(data.status || "Pendente")}/><Field label="Prioridade" name="priority" value={String(data.priority || "Média")}/><Field label="Prazo" name="dueDate" type="date" value={dateValue(data.dueDate)}/><label className="block text-sm font-medium">Descrição<textarea name="description" defaultValue={String(data.description || "")} rows={4} className={inputClass}/></label></>}{error ? <p className="text-sm text-red-600">{error}</p> : null}<div className="flex gap-2"><button disabled={busy} className="vq-btn-primary">{busy ? "Salvando..." : "Salvar"}</button><button type="button" onClick={onCancel} className="vq-btn-secondary">Cancelar</button></div></form>
 }
+function ClientField({ data }: { data: Record<string, unknown> }) {
+  const [clients, setClients] = useState<Array<{ id: string; name: string }> | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch("/api/clients", { signal: controller.signal, cache: "no-store" })
+      .then(response => { if (!response.ok) throw new Error(); return response.json() })
+      .then(items => { if (!controller.signal.aborted) setClients(items) })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [])
+  const current = String(data.clientId ?? "")
+  return <label className="block text-sm font-medium">Cliente
+    <select name="clientId" className={inputClass} disabled={!clients} defaultValue={current}>
+      <option value="">Sem cliente</option>
+      {current && !clients?.some(c => c.id === current) && <option value={current}>{String(data.clientName ?? "Cliente atual")}</option>}
+      {clients?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+    </select>
+    {failed && <span role="alert">Não foi possível listar clientes. O vínculo atual será mantido.</span>}
+  </label>
+}
+
 function Field({ label, name, value, type = "text", required }: { label: string; name: string; value: string; type?: string; required?: boolean }) { return <label className="block text-sm font-medium">{label}<input name={name} type={type} required={required} defaultValue={value} className={inputClass}/></label> }
 const inputClass = "mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 text-sm"
 function dateValue(value: unknown) { return value ? new Date(String(value)).toISOString().slice(0, 10) : "" }
