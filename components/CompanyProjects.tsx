@@ -380,7 +380,7 @@ function ClientProjects({ client, slug, base, archived, revision }: { client: En
         <ChevronRight size={16} aria-hidden="true" className={open ? "shrink-0 rotate-90" : "shrink-0"}/>
         <span className="min-w-0 wrap-anywhere">{label}</span>
       </button>
-      <RecordActions item={client} clientLink={{ href, canManage: client.canManage === true }}/>
+      <RecordActions item={client} readOnly={!client.canManage}/>
     </div>
     {projects}
   </li>

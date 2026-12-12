@@ -114,19 +114,20 @@ export function Completion({ item }: { item: RecordRef }) {
   </button>
 }
 
-export function RecordActions({ item, primary = false, clientLink }: {
+export function RecordActions({ item, primary = false, readOnly = false }: {
   item: RecordRef
   primary?: boolean
-  clientLink?: { href: string; canManage: boolean }
+  readOnly?: boolean
 }) {
   const actions = useContext(Context)
   const mobile = useMobileViewport()
   const [open, setOpen] = useState(false)
   if (!actions) return null
   const project = item.type === "PROJECT"
+  const client = item.type === "CLIENT"
   const completeLabel = item.completedAt ? "Reabrir projeto" : "Concluir projeto"
-  const button = (label: string, action: Action) => <button type="button" className={mobile ? "vq-mobile-menu-row" : "whitespace-nowrap"}
-    disabled={actions.busy} onClick={event => {
+  const button = (label: string, action: Action) => <button type="button" className={mobile ? "vq-mobile-menu-row disabled:opacity-60" : "whitespace-nowrap"}
+    disabled={actions.busy || readOnly} onClick={event => {
       event.currentTarget.closest("details.group")?.removeAttribute("open")
       if (mobile) afterMobilePanelClose(() => { setOpen(false); void actions.run(item, action) })
       else void actions.run(item, action)
@@ -137,16 +138,16 @@ export function RecordActions({ item, primary = false, clientLink }: {
     {button("Mover para a lixeira", "move")}
   </>
   return <div className="flex shrink-0 items-center gap-2">
-    {primary && project && !item.archivedAt && <button type="button" className="vq-btn-secondary" disabled={actions.busy} onClick={() => actions.run(item, "completion")}>{completeLabel}</button>}
+    {primary && project && !item.archivedAt && <button type="button" className="vq-btn-secondary" disabled={actions.busy || readOnly} onClick={() => actions.run(item, "completion")}>{completeLabel}</button>}
     {mobile ? <>
-      <button type="button" className={clientLink ? "vq-mobile-icon-button border border-[var(--border)] bg-[var(--surface)]" : "vq-mobile-icon-button"}
+      <button type="button" className={client ? "vq-mobile-icon-button border border-[var(--border)] bg-[var(--surface)]" : "vq-mobile-icon-button"}
         aria-label={"Ações de " + item.name} aria-haspopup="dialog" aria-expanded={open}
         onClick={event => { rememberMobilePanelTrigger(event.currentTarget); setOpen(true) }}>
-        <Ellipsis size={clientLink ? 22 : 18} aria-hidden="true"/>
+        <Ellipsis size={client ? 22 : 18} aria-hidden="true"/>
       </button>
       <MobileSheet title={item.name} open={open} close={() => setOpen(false)} lazy touchDismiss>
-        {clientLink && <a className="vq-mobile-menu-row" href={clientLink.href} data-vq-preserve-scroll>Ver cliente</a>}
-        {(!clientLink || clientLink.canManage) && options}
+        {options}
+        {readOnly && <p className="vq-muted px-3 py-2 text-sm">Você não tem permissão para realizar essas ações nesta empresa.</p>}
       </MobileSheet>
     </> : <ContextMenu>{options}</ContextMenu>}
   </div>
