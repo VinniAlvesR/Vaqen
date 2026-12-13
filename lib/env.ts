@@ -4,7 +4,6 @@ const emptyToUndefined = (value: unknown) => typeof value === "string" && value.
 const optionalString = z.preprocess(emptyToUndefined, z.string().min(1).optional())
 const optionalUrl = z.preprocess(emptyToUndefined, z.string().url().optional())
 const optionalEmail = z.preprocess(emptyToUndefined, z.string().email().optional())
-const optionalMinString = (min: number) => z.preprocess(emptyToUndefined, z.string().min(min).optional())
 
 const serverSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -21,10 +20,16 @@ const serverSchema = z.object({
   EMAIL_FROM: z.string().min(1).default("Vaqen <no-reply@vaqen.app>"),
   UPSTASH_REDIS_REST_URL: optionalUrl,
   UPSTASH_REDIS_REST_TOKEN: optionalString,
-  BETA_INVITE_ONLY: z.enum(["true", "false"]).default("true"),
+  STRIPE_SECRET_KEY: optionalString,
+  STRIPE_WEBHOOK_SECRET: optionalString,
+  STRIPE_PRO_PRICE_ID: optionalString,
+  BETA_INVITE_ONLY: z.enum(["true", "false"]).default("false"),
   LEGAL_TERMS_VERSION: z.string().default("2026-07-01"),
   LEGAL_PRIVACY_VERSION: z.string().default("2026-07-01"),
-  CRON_SECRET: optionalMinString(16),
+  NEXT_PUBLIC_VAPID_PUBLIC_KEY: optionalString,
+  VAPID_PRIVATE_KEY: optionalString,
+  VAPID_SUBJECT: z.string().min(1).default("mailto:vaqen.suporte@gmail.com"),
+  CRON_SECRET: z.preprocess(emptyToUndefined, z.string().min(16).optional()),
   BLOB_READ_WRITE_TOKEN: optionalString,
 })
 
@@ -59,6 +64,13 @@ export function validateProductionEnv() {
   const missing: string[] = required.filter((key) => !env[key])
   const hasEmailProvider = Boolean(env.RESEND_API_KEY || (env.GMAIL_SMTP_USER && env.GMAIL_SMTP_APP_PASSWORD))
   if (!hasEmailProvider) missing.push("RESEND_API_KEY ou GMAIL_SMTP_USER/GMAIL_SMTP_APP_PASSWORD")
+
+  const stripeKeys = ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRO_PRICE_ID"] as const
+  const hasPartialStripeConfig = stripeKeys.some((key) => env[key]) && stripeKeys.some((key) => !env[key])
+  if (hasPartialStripeConfig) {
+    missing.push(...stripeKeys.filter((key) => !env[key]))
+  }
+
   if (missing.length) {
     throw new Error(`Configuração de produção incompleta: ${missing.join(", ")}`)
   }

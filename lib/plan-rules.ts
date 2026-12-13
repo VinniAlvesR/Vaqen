@@ -1,17 +1,26 @@
-export const FREE_LIMITS = {
-  client: 5,
-  project: 10,
-  task: 50,
-} as const
-
-export type LimitedResource = keyof typeof FREE_LIMITS
+export function hasEndedScheduledCancellation(subscription: {
+  status: string
+  trialEndsAt: Date
+  currentPeriodEnd?: Date | null
+  cancelAtPeriodEnd?: boolean
+}, now = new Date()) {
+  if (!subscription.cancelAtPeriodEnd) return false
+  const end = subscription.currentPeriodEnd
+    ?? (subscription.status === "TRIALING" ? subscription.trialEndsAt : null)
+  return !end || end <= now
+}
 
 export function hasProAccess(subscription: {
   plan: string
   status: string
   trialEndsAt: Date
-}) {
-  const activeStatus = subscription.status === "ACTIVE"
-  const activeTrial = subscription.status === "TRIALING" && subscription.trialEndsAt > new Date()
+  stripeSubscriptionId?: string | null
+  currentPeriodEnd?: Date | null
+  cancelAtPeriodEnd?: boolean
+}, now = new Date()) {
+  if (hasEndedScheduledCancellation(subscription, now)) return false
+  const hasStripeSubscription = Boolean(subscription.stripeSubscriptionId)
+  const activeStatus = subscription.status === "ACTIVE" && hasStripeSubscription
+  const activeTrial = subscription.status === "TRIALING" && subscription.trialEndsAt > now && hasStripeSubscription
   return subscription.plan === "PRO" && (activeStatus || activeTrial)
 }

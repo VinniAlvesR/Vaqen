@@ -1,7 +1,7 @@
 function safeCell(value: unknown) {
   if (value === null || value === undefined) return ""
   const raw = value instanceof Date ? value.toISOString() : String(value)
-  const neutralized = /^[=+\-@]/.test(raw) ? `'${raw}` : raw
+  const neutralized = /^(?:[\t\r\n]|[\s\uFEFF]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/.test(raw) ? `'${raw}` : raw
   return `"${neutralized.replaceAll('"', '""')}"`
 }
 

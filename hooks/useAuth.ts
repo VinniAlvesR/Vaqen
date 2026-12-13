@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from "react"
 import { authClient } from "@/lib/auth-client"
+import { postLoginPath } from "@/lib/account-settings"
 
 export function useAuth() {
   const { data: session, isPending, refetch } = authClient.useSession()
@@ -14,18 +15,17 @@ export function useAuth() {
     email: string,
     password: string,
     confirmPassword: string,
-    inviteCode = "",
     legalAccepted = false,
-    marketingConsent = false
+    marketingConsent = false,
+    companyName?: string,
   ) => {
     setError(null)
     try {
       if (password.length < 8) throw new Error("A senha deve ter no mínimo 8 caracteres")
       if (password !== confirmPassword) throw new Error("As senhas não correspondem")
       const result = await authClient.signUp.email(
-        { name, email, password },
+        { name, email, password, callbackURL: postLoginPath(), ...(companyName?.trim() ? { companyName: companyName.trim() } : {}) },
         { headers: {
-          "x-beta-invite": inviteCode,
           "x-legal-accepted": String(legalAccepted),
           "x-marketing-consent": String(marketingConsent),
         } }
@@ -40,10 +40,9 @@ export function useAuth() {
     }
   }, [refetch])
 
-  const loginWithGoogle = useCallback(async (inviteCode = "") => {
+  const loginWithGoogle = useCallback(async (callbackURL?: string | null) => {
     const result = await authClient.signIn.social(
-      { provider: "google", callbackURL: "/dashboard" },
-      { headers: { "x-beta-invite": inviteCode } }
+      { provider: "google", callbackURL: postLoginPath(callbackURL) }
     )
     if (result.error) throw new Error(result.error.message || "Erro ao entrar com Google")
   }, [])

@@ -44,30 +44,316 @@ enum FeedbackStatus {
   DISMISSED
 }
 
+enum ProjectPaymentPlanStatus {
+  ACTIVE
+  COMPLETED
+  CANCELED
+}
+
+enum ProjectPaymentStatus {
+  PENDING
+  PAID
+  OVERDUE
+  CANCELED
+}
+
+enum ProjectPaymentMethod {
+  PIX
+  CARD
+  TRANSFER
+  CASH
+  OTHER
+}
+
+enum ExpenseStatus {
+  PENDING
+  PAID
+  CANCELED
+}
+
+enum ExpenseCategory {
+  SOFTWARE
+  MARKETING
+  TAX
+  CONTRACTOR
+  EQUIPMENT
+  OPERATIONS
+  OTHER
+}
+
+enum CollectionChannel {
+  WHATSAPP
+  EMAIL
+  OTHER
+}
+
 model User {
+  workImportReceipts WorkImportReceipt[]
+  organizationInvitations OrganizationInvite[]
+  ownedOrganizations Organization[]
+  activeCompanyId String? @unique
+  activeCompany Organization? @relation("ActiveCompany", fields: [activeCompanyId], references: [id], onDelete: SetNull)
+  organizationMemberships OrganizationMember[]
+  assignedOrganizationRecords OrganizationRecord[]
+  organizationTaskCollaborations OrganizationTaskCollaborator[]
+  organizationEvents OrganizationEvent[]
   id            String   @id @default(cuid())
   name          String
   email         String   @unique
   emailVerified Boolean  @default(false)
+  companyName   String?
   image         String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  sessions     Session[]
-  accounts     Account[]
-  clients      Client[]
-  projects     Project[]
-  tasks        Task[]
-  comments     TaskComment[]
-  activities   ActivityLog[]
-  subscription Subscription?
-  preferences  UserPreference?
-  consents     LegalConsent[]
-  feedbacks    Feedback[]
-  invites      BetaInvite[]    @relation("InviteCreator")
+  sessions           Session[]
+  accounts           Account[]
+  clients            Client[]
+  projects           Project[]
+  tasks              Task[]
+  comments           TaskComment[]
+  activities         ActivityLog[]
+  notifications      Notification[]
+  pushSubscriptions  PushSubscription[]
+  subscription       Subscription?
+  preferences        UserPreference?
+  consents           LegalConsent[]
+  feedbacks          Feedback[]
+  planUsages         PlanUsage[]
+  checklistTemplates ChecklistTemplate[]
+  projectTemplates   ProjectTemplate[]
+  recurringTasks     RecurringTask[]
+  paymentPlans       ProjectPaymentPlan[]
+  projectPayments    ProjectPayment[]
+  dailyPlans         DailyPlan[]
+  financialSettings  FinancialSettings?
+  expenses           Expense[]
+  expenseRecurrences ExpenseRecurrence[]
+  collectionContacts CollectionContact[]
+  workspaceViews     WorkspaceView[]
+  invites            BetaInvite[]         @relation("InviteCreator")
 
   @@index([createdAt])
   @@map("user")
+}
+
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum OrganizationRecordType {
+  CLIENT
+  PROJECT
+  TASK
+  SUBTASK
+  CHECKLIST
+}
+
+enum OrganizationProjectVisibility {
+  INTERNAL
+  RESTRICTED
+}
+
+enum OrganizationProjectRole {
+  LEAD
+  PARTICIPANT
+}
+
+model Organization {
+  deletedAt DateTime?
+  deletedById String?
+  workTemplates CompanyWorkTemplate[]
+  inviteLinks OrganizationInviteLink[]
+  id String @id @default(cuid())
+  slug String @unique
+  name String
+  ownerId String
+  memberLimit Int @default(10)
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  activeFor User? @relation("ActiveCompany")
+  members OrganizationMember[]
+  invites OrganizationInvite[]
+  records OrganizationRecord[]
+  events OrganizationEvent[]
+
+  @@index([ownerId])
+  @@index([deletedAt])
+}
+
+model OrganizationMember {
+  organizationId String
+  userId String
+  role OrganizationRole @default(MEMBER)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projects OrganizationProjectMember[]
+
+  @@id([organizationId, userId])
+  @@index([userId])
+}
+
+model OrganizationInvite {
+  targetUserId String?
+  target User? @relation(fields: [targetUserId], references: [id], onDelete: Cascade)
+  id String @id @default(cuid())
+  organizationId String
+  email String
+  tokenHash String @unique
+  expiresAt DateTime
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, email])
+  @@index([targetUserId, expiresAt])
+}
+
+model WorkImportReceipt {
+  userId String
+  key String
+  fingerprint String
+  createdCount Int
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([userId, key])
+}
+
+model CompanyWorkTemplate {
+  id String @id @default(cuid())
+  organizationId String
+  name String
+  content Json
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([organizationId])
+}
+
+model OrganizationInviteLink {
+  id String @id @default(cuid())
+  organizationId String
+  tokenHash String @unique
+  expiresAt DateTime
+  remainingUses Int
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, expiresAt])
+}
+
+model OrganizationRecord {
+  deletedAt DateTime?
+  deletedById String?
+  id String @id @default(cuid())
+  organizationId String
+  type OrganizationRecordType
+  parentId String?
+  projectId String?
+  phaseId String?
+  visibility OrganizationProjectVisibility @default(RESTRICTED)
+  version Int @default(0)
+  name String
+  description String?
+  email String?
+  phone String?
+  dueDate DateTime?
+  completedAt DateTime?
+  archivedAt DateTime?
+  assigneeId String?
+  createdAt DateTime @default(now())
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parent OrganizationRecord? @relation("CompanyHierarchy", fields: [organizationId, parentId], references: [organizationId, id], onDelete: Cascade)
+  children OrganizationRecord[] @relation("CompanyHierarchy")
+  project OrganizationRecord? @relation("CompanyProjectRecords", fields: [organizationId, projectId], references: [organizationId, id], onDelete: Cascade)
+  projectRecords OrganizationRecord[] @relation("CompanyProjectRecords")
+  phase OrganizationProjectPhase? @relation("CompanyRecordPhase", fields: [organizationId, projectId, phaseId], references: [organizationId, projectId, id], onDelete: NoAction)
+  projectMembers OrganizationProjectMember[]
+  projectPhases OrganizationProjectPhase[] @relation("CompanyProjectPhases")
+  projectMilestones OrganizationProjectMilestone[]
+  collaborators OrganizationTaskCollaborator[]
+  assignee User? @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
+  events OrganizationEvent[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, parentId])
+  @@index([organizationId, deletedAt])
+  @@index([deletedAt])
+  @@index([organizationId, parentId, id])
+  @@index([organizationId, type, id])
+  @@index([organizationId, projectId, type, id])
+  @@index([organizationId, projectId, type, phaseId])
+  @@index([organizationId, projectId, type, assigneeId])
+  @@index([organizationId, projectId, type, completedAt, dueDate])
+}
+
+model OrganizationProjectMember {
+  organizationId String
+  projectId String
+  userId String
+  role OrganizationProjectRole @default(PARTICIPANT)
+  project OrganizationRecord @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: Cascade)
+  member OrganizationMember @relation(fields: [organizationId, userId], references: [organizationId, userId], onDelete: Cascade)
+
+  @@id([organizationId, projectId, userId])
+  @@index([organizationId, userId, projectId])
+}
+
+model OrganizationProjectPhase {
+  id String @id @default(cuid())
+  organizationId String
+  projectId String
+  name String
+  position Int
+  dueDate DateTime?
+  project OrganizationRecord @relation("CompanyProjectPhases", fields: [organizationId, projectId], references: [organizationId, id], onDelete: Cascade)
+  records OrganizationRecord[] @relation("CompanyRecordPhase")
+  milestones OrganizationProjectMilestone[]
+
+  @@unique([organizationId, projectId, id])
+  @@index([organizationId, projectId, position, id])
+}
+
+model OrganizationProjectMilestone {
+  id String @id @default(cuid())
+  organizationId String
+  projectId String
+  phaseId String?
+  name String
+  dueDate DateTime
+  completedAt DateTime?
+  project OrganizationRecord @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: Cascade)
+  phase OrganizationProjectPhase? @relation(fields: [organizationId, projectId, phaseId], references: [organizationId, projectId, id], onDelete: NoAction)
+
+  @@unique([organizationId, projectId, id])
+  @@index([organizationId, projectId, dueDate, id])
+  @@index([organizationId, projectId, phaseId])
+}
+
+model OrganizationTaskCollaborator {
+  organizationId String
+  taskId String
+  userId String
+  task OrganizationRecord @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, taskId, userId])
+  @@index([organizationId, userId, taskId])
+}
+
+model OrganizationEvent {
+  id String @id @default(cuid())
+  organizationId String
+  recordId String
+  authorName String
+  authorId String?
+  kind String
+  message String?
+  createdAt DateTime @default(now())
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  record OrganizationRecord @relation(fields: [organizationId, recordId], references: [organizationId, id], onDelete: Cascade)
+  author User? @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, recordId, createdAt])
+  @@index([organizationId, recordId, createdAt, id])
+  @@index([authorId])
 }
 
 model Session {
@@ -131,59 +417,106 @@ model Client {
   deletedAt  DateTime?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
+  position   Int       @default(0)
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   projects   Project[]
 
   @@index([userId, deletedAt, archivedAt])
+  @@index([userId, position])
   @@index([userId, name])
 }
 
 model Project {
-  id          String    @id @default(cuid())
-  userId      String
-  clientId    String?
-  name        String
-  description String?
-  status      String    @default("Planejamento")
-  priority    String    @default("Média")
-  startDate   DateTime?
-  dueDate     DateTime?
-  completedAt DateTime?
-  archivedAt  DateTime?
-  deletedAt   DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  client      Client?   @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  tasks       Task[]
+  id                 String               @id @default(cuid())
+  userId             String
+  clientId           String?
+  name               String
+  description        String?
+  projectValueCents  Int?
+  commercialStatus   String?
+  internalNotes      String?
+  status             String               @default("Planejamento")
+  priority           String               @default("Média")
+  startDate          DateTime?
+  dueDate            DateTime?
+  completedAt        DateTime?
+  archivedAt         DateTime?
+  deletedAt          DateTime?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  position           Int                  @default(0)
+  user               User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client             Client?              @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  tasks              Task[]
+  recurringTasks     RecurringTask[]
+  paymentPlans       ProjectPaymentPlan[]
+  payments           ProjectPayment[]
+  expenses           Expense[]
+  expenseRecurrences ExpenseRecurrence[]
 
   @@index([userId, deletedAt, archivedAt])
   @@index([userId, clientId])
+  @@index([userId, clientId, position])
   @@index([userId, dueDate])
 }
 
 model Task {
-  id          String          @id @default(cuid())
-  userId      String
-  projectId   String?
-  title       String
-  description String?
-  status      String          @default("Pendente")
-  priority    String          @default("Média")
-  dueDate     DateTime?
-  completedAt DateTime?
-  deletedAt   DateTime?
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
-  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  project     Project?        @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  checklist   ChecklistItem[]
-  subtasks    Subtask[]
-  comments    TaskComment[]
+  id             String          @id @default(cuid())
+  userId         String
+  projectId      String?
+  title          String
+  description    String?
+  status         String          @default("Pendente")
+  priority       String          @default("Média")
+  dueDate        DateTime?
+  completedAt    DateTime?
+  deletedAt      DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  position       Int             @default(0)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project        Project?        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  checklist      ChecklistItem[]
+  subtasks       Subtask[]
+  comments       TaskComment[]
+  dailyPlanItems DailyPlanItem[]
 
   @@index([userId, deletedAt, status])
   @@index([userId, projectId])
+  @@index([userId, projectId, position])
   @@index([userId, dueDate])
+}
+
+model DailyPlan {
+  id          String          @id @default(cuid())
+  userId      String
+  dateKey     String
+  completedAt DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items       DailyPlanItem[]
+
+  @@unique([userId, dateKey])
+  @@index([userId, completedAt, dateKey])
+}
+
+model DailyPlanItem {
+  id          String    @id @default(cuid())
+  dailyPlanId String
+  taskId      String?
+  taskTitle   String
+  position    Int
+  isBonus     Boolean   @default(false)
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  dailyPlan   DailyPlan @relation(fields: [dailyPlanId], references: [id], onDelete: Cascade)
+  task        Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@unique([dailyPlanId, position])
+  @@index([dailyPlanId, isBonus, completedAt])
+  @@index([taskId])
 }
 
 model ChecklistItem {
@@ -207,6 +540,7 @@ model Subtask {
   completedAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
+  position    Int       @default(0)
   task        Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([taskId, status])
@@ -240,11 +574,46 @@ model ActivityLog {
   @@index([userId, entity, entityId])
 }
 
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  title     String
+  message   String
+  type      String    @default("INFO")
+  entity    String?
+  entityId  String?
+  actionUrl String?
+  dedupeKey String?
+  readAt    DateTime?
+  pushedAt  DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt, createdAt])
+  @@index([userId, type, createdAt])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
 model Subscription {
   id                   String             @id @default(cuid())
   userId               String             @unique
-  plan                 Plan               @default(PRO)
-  status               SubscriptionStatus @default(TRIALING)
+  plan                 Plan               @default(FREE)
+  status               SubscriptionStatus @default(INCOMPLETE)
   trialStartsAt        DateTime           @default(now())
   trialEndsAt          DateTime
   currentPeriodStart   DateTime?
@@ -259,6 +628,138 @@ model Subscription {
   user                 User               @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([status, trialEndsAt])
+}
+
+model ProjectPaymentPlan {
+  id               String                   @id @default(cuid())
+  userId           String
+  projectId        String
+  totalAmountCents Int
+  installments     Int
+  status           ProjectPaymentPlanStatus @default(ACTIVE)
+  notes            String?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  user             User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project          Project                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  payments         ProjectPayment[]
+
+  @@index([userId, status, createdAt])
+  @@index([projectId])
+}
+
+model ProjectPayment {
+  id                 String               @id @default(cuid())
+  userId             String
+  projectId          String
+  paymentPlanId      String?
+  description        String
+  amountCents        Int
+  dueDate            DateTime
+  paidAt             DateTime?
+  status             ProjectPaymentStatus @default(PENDING)
+  method             ProjectPaymentMethod @default(OTHER)
+  notes              String?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  user               User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project            Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  paymentPlan        ProjectPaymentPlan?  @relation(fields: [paymentPlanId], references: [id], onDelete: SetNull)
+  collectionContacts CollectionContact[]
+
+  @@index([userId, status, dueDate])
+  @@index([userId, paidAt])
+  @@index([projectId, dueDate])
+  @@index([paymentPlanId])
+}
+
+model FinancialSettings {
+  id                      String   @id @default(cuid())
+  userId                  String   @unique
+  monthlyRevenueGoalCents Int      @default(0)
+  taxReservePercent       Decimal  @default(0) @db.Decimal(5, 2)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+  user                    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ExpenseRecurrence {
+  id          String          @id @default(cuid())
+  userId      String
+  projectId   String?
+  description String
+  category    ExpenseCategory @default(OTHER)
+  amountCents Int
+  dayOfMonth  Int
+  startsOn    DateTime
+  endsOn      DateTime?
+  active      Boolean         @default(true)
+  notes       String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project     Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  expenses    Expense[]
+
+  @@index([userId, active, startsOn])
+  @@index([userId, projectId])
+}
+
+model Expense {
+  id           String             @id @default(cuid())
+  userId       String
+  projectId    String?
+  recurrenceId String?
+  periodKey    String?
+  description  String
+  category     ExpenseCategory    @default(OTHER)
+  amountCents  Int
+  dueDate      DateTime
+  paidAt       DateTime?
+  status       ExpenseStatus      @default(PENDING)
+  notes        String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project      Project?           @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  recurrence   ExpenseRecurrence? @relation(fields: [recurrenceId], references: [id], onDelete: SetNull)
+
+  @@unique([recurrenceId, periodKey])
+  @@index([userId, status, dueDate])
+  @@index([userId, paidAt])
+  @@index([userId, projectId])
+}
+
+model CollectionContact {
+  id           String            @id @default(cuid())
+  userId       String
+  paymentId    String
+  channel      CollectionChannel
+  message      String
+  notes        String?
+  contactedAt  DateTime          @default(now())
+  nextActionAt DateTime?
+  createdAt    DateTime          @default(now())
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payment      ProjectPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([userId, nextActionAt])
+  @@index([paymentId, contactedAt])
+}
+
+model WorkspaceView {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  mode      String
+  filters   Json
+  position  Int      @default(0)
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, position])
 }
 
 model StripeEvent {
@@ -276,6 +777,8 @@ model UserPreference {
   userId    String   @unique
   locale    String   @default("pt-BR")
   timezone  String   @default("America/Sao_Paulo")
+  landingPage String @default("today")
+  weekStart String   @default("sunday")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -312,6 +815,20 @@ model Feedback {
   @@index([status, createdAt])
 }
 
+model PlanUsage {
+  id           String   @id @default(cuid())
+  userId       String
+  resource     String
+  periodKey    String
+  createdCount Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, resource, periodKey])
+  @@index([userId, periodKey])
+}
+
 model BetaInvite {
   id          String    @id @default(cuid())
   codeHash    String    @unique
@@ -325,4 +842,51 @@ model BetaInvite {
   createdBy   User?     @relation("InviteCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([email, expiresAt])
+}
+
+model ChecklistTemplate {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  items     String[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model ProjectTemplate {
+  id             String   @id @default(cuid())
+  userId         String
+  name           String
+  description    String?
+  priority       String   @default("Média")
+  taskTitles     String[]
+  checklistItems String[]
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model RecurringTask {
+  id            String    @id @default(cuid())
+  userId        String
+  projectId     String?
+  title         String
+  description   String?
+  priority      String    @default("Média")
+  frequency     String
+  nextDueDate   DateTime
+  active        Boolean   @default(true)
+  lastCreatedAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project       Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([userId, active, nextDueDate])
+  @@index([userId, projectId])
 }

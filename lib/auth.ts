@@ -1,22 +1,67 @@
 import { createHash } from "node:crypto"
+import { after } from "next/server"
 import { betterAuth } from "better-auth"
 import { APIError, createAuthMiddleware } from "better-auth/api"
 import { prismaAdapter } from "better-auth/adapters/prisma"
 import { nextCookies } from "better-auth/next-js"
+import { expo } from "@better-auth/expo"
 import { prisma } from "@/lib/prisma"
 import { validateProductionEnv } from "@/lib/env"
 import { sendAuthEmail } from "@/lib/email"
+import { companyNameInput } from "@/lib/account-settings"
+import { readEmailChangeClaims } from "@/lib/email-change"
 
 const env = validateProductionEnv()
 const googleEnabled = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET)
 const emailProviderEnabled = Boolean(env.RESEND_API_KEY || (env.GMAIL_SMTP_USER && env.GMAIL_SMTP_APP_PASSWORD))
 const emailVerificationRequired = env.NODE_ENV === "production" || emailProviderEnabled
+const mobileScheme = process.env.VAQEN_MOBILE_AUTH_SCHEME
+const mobileOrigin = mobileScheme === "vaqen-staging" || mobileScheme === "vaqen" ? `${mobileScheme}://` : null
+
+function getTrustedOrigins(baseUrl: string, extraOrigins?: string) {
+  const origins = new Set<string>()
+  addOrigin(origins, baseUrl)
+
+  try {
+    const url = new URL(baseUrl)
+    if (url.hostname.startsWith("www.")) {
+      addOrigin(origins, url.protocol + "//" + url.hostname.slice(4))
+    } else {
+      addOrigin(origins, url.protocol + "//www." + url.hostname)
+    }
+  } catch {
+    // getServerEnv already validates baseUrl. Keep auth boot resilient.
+  }
+
+  if (process.env.VERCEL_URL) addOrigin(origins, "https://" + process.env.VERCEL_URL)
+
+  for (const origin of extraOrigins?.split(",") ?? []) {
+    addOrigin(origins, origin)
+  }
+  if (mobileOrigin) origins.add(mobileOrigin)
+
+  return [...origins]
+}
+
+function addOrigin(origins: Set<string>, value: string | undefined) {
+  const clean = value?.trim()
+  if (!clean) return
+  try {
+    origins.add(new URL(clean).origin)
+  } catch {
+    // Ignore invalid optional trusted origin entries.
+  }
+}
 
 export const auth = betterAuth({
   appName: "Vaqen",
   baseURL: env.BETTER_AUTH_URL,
   secret: env.BETTER_AUTH_SECRET,
+  trustedOrigins: getTrustedOrigins(env.BETTER_AUTH_URL, env.BETTER_AUTH_TRUSTED_ORIGINS),
   database: prismaAdapter(prisma, { provider: "postgresql" }),
+  // Session management uses the account API and never hands device tokens to the client.
+  disabledPaths: ["/list-sessions", "/revoke-session"],
+  ...(env.NODE_ENV === "production" ? { logger: { level: "warn" as const, log: (level: string) => console.warn("auth_provider_event", { level }) } } : {}),
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 8,
@@ -38,7 +83,11 @@ export const auth = betterAuth({
     sendOnSignUp: emailVerificationRequired,
     sendOnSignIn: emailVerificationRequired,
     autoSignInAfterVerification: true,
-    sendVerificationEmail: async ({ user, url }) => {
+    sendVerificationEmail: async ({ user, url, token }) => {
+      if (readEmailChangeClaims(token)) {
+        await sendEmailChangeStep(user.email, url, false)
+        return
+      }
       await sendAuthEmail({
         to: user.email,
         subject: "Confirme seu email no Vaqen",
@@ -66,7 +115,20 @@ export const auth = betterAuth({
     },
   },
   user: {
-    changeEmail: { enabled: true },
+    additionalFields: {
+      companyName: { type: "string", required: false, returned: false, input: true, validator: { input: companyNameInput } },
+    },
+    changeEmail: {
+      enabled: true,
+      updateEmailWithoutVerification: false,
+      sendChangeEmailConfirmation: async ({ user, url }) => {
+        // Keep the response indistinguishable from a request for an occupied address.
+        after(async () => {
+          try { await sendEmailChangeStep(user.email, url, true) }
+          catch { console.warn("email_change_approval_delivery_failed") }
+        })
+      },
+    },
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
@@ -119,13 +181,11 @@ export const auth = betterAuth({
     user: {
       create: {
         after: async (user) => {
-          const trialEndsAt = new Date()
-          trialEndsAt.setUTCDate(trialEndsAt.getUTCDate() + 30)
           await prisma.$transaction([
             prisma.subscription.upsert({
               where: { userId: user.id },
               update: {},
-              create: { userId: user.id, trialEndsAt },
+              create: { userId: user.id, plan: "FREE", status: "INCOMPLETE", trialEndsAt: new Date() },
             }),
             prisma.userPreference.upsert({
               where: { userId: user.id },
@@ -137,7 +197,23 @@ export const auth = betterAuth({
       },
     },
   },
-  plugins: [nextCookies()],
+  plugins: [...(mobileOrigin ? [expo()] : []), nextCookies()],
 })
 
 export type Session = typeof auth.$Infer.Session
+
+async function sendEmailChangeStep(to: string, url: string, current: boolean) {
+  if (!emailProviderEnabled) throw new APIError("SERVICE_UNAVAILABLE", { message: "O envio de email está indisponível." })
+  try {
+    const title = current ? "Autorize a troca de email no Vaqen" : "Confirme seu novo email no Vaqen"
+    await sendAuthEmail({
+      to, subject: title, heading: title, actionUrl: url,
+      message: current
+        ? "Aprove a solicitação no mesmo navegador em que você está conectado ao Vaqen. Depois, confirme pelo novo endereço. Seu email atual só muda após as duas confirmações."
+        : "Confirme o novo endereço no mesmo navegador em que você está conectado ao Vaqen.",
+      actionLabel: current ? "Autorizar troca" : "Confirmar novo email",
+    })
+  } catch {
+    throw new APIError("SERVICE_UNAVAILABLE", { message: "Não foi possível enviar o email. Tente novamente mais tarde." })
+  }
+}

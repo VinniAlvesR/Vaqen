@@ -24,6 +24,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   return NextResponse.json({ ...data, userName: user.name }, { status: 201 })
 }
 
+export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const userId = await getUserIdFromRequest(request)
+  if (!userId) return unauthorized()
+  const taskId = (await params).id
+  const { commentId, content } = await request.json()
+  const nextContent = typeof content === "string" ? content.trim() : ""
+  if (typeof commentId !== "string" || !nextContent || nextContent.length > 2000) return NextResponse.json({ error: "Comentário inválido" }, { status: 400 })
+  if (!await ownedTask(taskId, userId)) return NextResponse.json({ error: "Tarefa não encontrada" }, { status: 404 })
+  const updated = await prisma.taskComment.updateMany({ where: { id: commentId, taskId, userId }, data: { content: nextContent } })
+  if (!updated.count) return NextResponse.json({ error: "Comentário não encontrado" }, { status: 404 })
+  await logActivity(userId, "task", taskId, "comment_updated", "Comentário atualizado")
+  return NextResponse.json(await prisma.taskComment.findUniqueOrThrow({ where: { id: commentId } }))
+}
+
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
