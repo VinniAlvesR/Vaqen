@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { COMPANY_PRO_FEATURE, PUBLIC_PRODUCT } from "../../lib/public-product"
+import { AUTOMATION_PRO_FEATURE, PUBLIC_PRODUCT } from "../../lib/public-product"
 
 test("cadastro por email mostra o nome opcional da empresa", async ({ page }) => {
   await page.goto("/auth/signup")
@@ -79,7 +79,7 @@ test("Plano e cobrança compacta os dois estados apenas no celular", async ({ pa
       else await summary.tap()
       await expect(disclosure).toHaveJSProperty("open", true)
       await expect(disclosure.getByRole("listitem")).toHaveCount(4)
-      await expect(disclosure.getByText("Convide até 9 pessoas para a empresa.")).toBeVisible()
+      await expect(disclosure.getByText("Automatize tarefas recorrentes.")).toBeVisible()
       await expect(example).toHaveCount(0)
       const openHeight = await offer.evaluate((element) => element.getBoundingClientRect().height)
       expect(openHeight - closedHeight).toBeLessThanOrEqual(160)
@@ -103,13 +103,14 @@ test("Plano e cobrança compacta os dois estados apenas no celular", async ({ pa
   await expect(panel.getByRole("button", { name: "Gerenciar cobrança" })).toBeVisible()
   await expect(subscribe).toBeHidden()
   const shortcuts = panel.locator(".vq-settings-billing-shortcuts")
-  for (const [label, href] of [["Trabalho", "/work"], ["Relatórios", "/reports"], ["Financeiro", "/finance"], ["Empresas", "/companies"]]) {
+  for (const [label, href] of [["Trabalho", "/work"], ["Relatórios", "/reports"], ["Financeiro", "/finance"], ["Dashboard", "/dashboard"]]) {
     const link = shortcuts.getByRole("link", { name: label, exact: true })
     await expect(link).toBeVisible()
     await expect(link).toHaveAttribute("href", href)
     if (isMobile) expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
   }
-  const benefit = panel.getByText(COMPANY_PRO_FEATURE, { exact: true })
+  await expect(panel.locator('a[href^="/companies"]')).toHaveCount(0)
+  const benefit = panel.getByText(AUTOMATION_PRO_FEATURE, { exact: true })
   if (isMobile) {
     await expect(shortcuts).toHaveCSS("display", "grid")
     await expect(benefit).toBeHidden()

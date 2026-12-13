@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   scope: vi.fn(),
 }))
 
+vi.mock("@/lib/companies-mode", () => ({ companiesEnabled: () => true }))
 vi.mock("@/services/auth", () => ({ requireUser: mocks.requireUser }))
 vi.mock("@/lib/rate-limit", () => ({ enforceAccountRateLimit: mocks.accountLimit }))
 vi.mock("@/lib/email", () => ({ sendAuthEmail: vi.fn() }))

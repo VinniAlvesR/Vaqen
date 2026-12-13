@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test"
 
+test.skip(({ baseURL }) => baseURL !== "http://127.0.0.1:4334" || process.env.E2E_COMPANIES_LAB !== "true",
+  "Os projetos empresariais só estão disponíveis no laboratório ativo.")
+
 const configuredPath = process.env.E2E_COMPANY_RESTRICTED_PROJECT_PATH
 const projectUrl = configuredPath && /^\/companies\/[a-zA-Z0-9_-]+\/projects\/[a-zA-Z0-9_-]+$/.test(configuredPath)
   ? configuredPath

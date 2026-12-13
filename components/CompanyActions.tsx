@@ -7,6 +7,7 @@ import ContextMenu from "@/components/ContextMenu"
 import { MobileSheet, useMobileViewport } from "@/components/MobileSheet"
 import { useConfirm } from "@/components/ConfirmDialog"
 import { afterMobilePanelClose, rememberMobilePanelTrigger } from "@/lib/mobile-panel-history"
+import { companySlugFromPath } from "@/lib/company-navigation"
 
 type RecordRef = {
   id: string; version: number; name: string; type: "CLIENT" | "PROJECT" | "TASK" | "CHECKLIST" | "SUBTASK"
@@ -25,7 +26,12 @@ async function request(url: string, body?: object) {
   return result
 }
 
-export function CompanyActionHost({ slug, children }: { slug: string; children: ReactNode }) {
+export function CompanyActionsLayout({ children }: { children: ReactNode }) {
+  const slug = companySlugFromPath(usePathname())
+  return slug ? <CompanyActionHost key={slug} slug={slug}>{children}</CompanyActionHost> : children
+}
+
+function CompanyActionHost({ slug, children }: { slug: string; children: ReactNode }) {
   const confirm = useConfirm()
   const router = useRouter()
   const path = usePathname()

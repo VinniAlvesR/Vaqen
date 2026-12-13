@@ -3,6 +3,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { NextRequest } from "next/server"
 
 const auth = vi.hoisted(() => ({ recent: true }))
+vi.mock("@/lib/companies-mode", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/companies-mode")>(), companiesEnabled: () => true,
+}))
 vi.mock("@/services/auth", () => ({
   requireUser: async (req: NextRequest) => ({ id: req.headers.get("actor"), name: "Pessoa de teste", emailVerified: true }),
   getUserIdFromRequest: async (req: NextRequest) => req.headers.get("actor"),

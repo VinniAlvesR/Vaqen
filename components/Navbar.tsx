@@ -62,15 +62,15 @@ const supportLinks: Array<{ topic: SupportTopic; label: string; icon: IconName }
   { topic: "privacy", label: "Política de Privacidade", icon: "user" },
 ]
 
-export default function Navbar() {
+export default function Navbar({ companiesEnabled }: { companiesEnabled: boolean }) {
   const { user, isAuthenticated, loading: authLoading, logout } = useAuth()
   const router = useRouter()
   const pathname = usePathname()
-  const companySlug = companySlugFromPath(pathname)
+  const companySlug = companiesEnabled ? companySlugFromPath(pathname) : undefined
   const companyLinks = companySlug ? companySections.map(({ segment, label, icon }) => ({
     href: `/companies/${companySlug}/${segment}`, label, icon,
   })) : null
-  const mobileNav = mobileNavigation(pathname)
+  const mobileNav = mobileNavigation(!companiesEnabled && pathname.startsWith("/companies") ? "/today" : pathname)
   const [accountOpen, setAccountOpen] = useState(false)
   const [mobilePanel, setMobilePanel] = useState<MobilePanel | null>(null)
   const mobileOpen = mobilePanel !== null
@@ -214,7 +214,7 @@ export default function Navbar() {
     <>
       <MobileHeader>
         <Link href={companySlug ? `/companies/${companySlug}/overview` : "/today"} className="vq-mobile-wordmark">Vaqen</Link>
-        <div className="ml-auto min-w-0 max-w-64 flex-1"><CompanySwitcher userId={user?.id} /></div>
+        {companiesEnabled && <div className="ml-auto min-w-0 max-w-64 flex-1"><CompanySwitcher userId={user?.id} /></div>}
       </MobileHeader>
 
       {mobilePanel && (
@@ -303,7 +303,7 @@ export default function Navbar() {
               <SidebarButton label="Abrir sidebar" onClick={() => setCollapsed(false)} collapsed icon={<ChevronIcon direction="right" />} />
             ) : null}
 
-            <SidebarWorkspaces collapsed={collapsed} onExpand={() => setCollapsed(false)} userId={user?.id} />
+            {companiesEnabled && <SidebarWorkspaces collapsed={collapsed} onExpand={() => setCollapsed(false)} userId={user?.id} />}
             {(companyLinks ?? appLinks).map((link) => (
               <SidebarLink key={link.href} href={link.href} icon={link.icon} active={isActive(pathname, link.href)} collapsed={collapsed}>
                 {link.label}

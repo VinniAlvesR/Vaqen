@@ -7,6 +7,7 @@ import { toCsv } from "@/lib/csv"
 import type { Prisma } from "@/generated/prisma/client"
 import { lockCompanyForEdits, requireCompanyEdits } from "@/lib/company-plan"
 import { canManageCompany } from "@/lib/company-permissions"
+import { companiesEnabled } from "@/lib/companies-mode"
 
 const entity = z.enum(["client", "project", "task"])
 type Entity = z.infer<typeof entity>
@@ -32,6 +33,7 @@ export class TransferError extends Error {}
 
 async function scopeFor(tx: Tx, user: User, slug?: string) {
   if (!slug) return null
+  if (!companiesEnabled()) throw new TransferError("A área Empresas está temporariamente indisponível.")
   const member = await tx.organizationMember.findFirst({
     where: { userId: user.id, organization: { slug, deletedAt: null } },
     select: { organizationId: true, role: true },

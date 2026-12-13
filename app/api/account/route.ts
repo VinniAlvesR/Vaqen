@@ -5,6 +5,7 @@ import { getStripe } from "@/lib/stripe"
 import { enforceAccountRateLimit } from "@/lib/rate-limit"
 import { clearCompanyProjectAccess } from "@/lib/company-project-writes"
 import { hasRecentAuthentication } from "@/lib/recent-auth"
+import { companiesEnabled } from "@/lib/companies-mode"
 
 const headers = { "Cache-Control": "private, no-store" }
 function failure(code: string, message: string, status: number) {
@@ -26,7 +27,9 @@ export async function DELETE(request: NextRequest) {
     const limited = await enforceAccountRateLimit("account-delete", userId, "delete")
     if (limited) return limited
     if (await prisma.organization.findFirst({ where: { ownerId: userId }, select: { id: true } })) {
-      return failure("COMPANY_OWNER", "Transfira a propriedade de suas empresas antes de excluir a conta.", 409)
+      return failure("COMPANY_OWNER", companiesEnabled()
+        ? "Transfira a propriedade de suas empresas antes de excluir a conta."
+        : "Sua conta é proprietária de uma empresa. Para excluir a conta durante a pausa, fale com vaqen.suporte@gmail.com.", 409)
     }
     const subscription = await prisma.subscription.findUnique({ where: { userId } })
     if (subscription?.stripeSubscriptionId && subscription.status !== "CANCELED") {

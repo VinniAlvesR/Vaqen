@@ -4,6 +4,9 @@ import { NextRequest } from "next/server"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 
 const sessions = vi.hoisted(() => new Map<string, { id: string; name: string; email: string; emailVerified: boolean }>())
+vi.mock("@/lib/companies-mode", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/companies-mode")>(), companiesEnabled: () => true,
+}))
 vi.mock("@/services/auth", () => ({
   requireUser: (request: NextRequest) => sessions.get(request.headers.get("x-test-session") ?? "") ?? null,
   getUserIdFromRequest: (request: NextRequest) => sessions.get(request.headers.get("x-test-session") ?? "")?.id ?? null,

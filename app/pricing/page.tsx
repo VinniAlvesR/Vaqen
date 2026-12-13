@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import PublicPageHeader from "@/components/public/PublicPageHeader"
 import PublicTrackedLink from "@/components/public/PublicTrackedLink"
 import { PUBLIC_FREE_FEATURES, PUBLIC_PRODUCT, PUBLIC_PRO_FEATURES } from "@/lib/public-product"
+import { isCompaniesLab } from "@/lib/companies-mode"
 
 const stripePaymentLinkUrl = process.env.NEXT_PUBLIC_STRIPE_PAYMENT_LINK_URL || "https://buy.stripe.com/bJe8wR9gTcWaclj2i90Ny03"
 
@@ -18,14 +19,15 @@ export default function PricingPage() {
           </PublicTrackedLink>
         </Plan>
         <Plan title="Pro" price={PUBLIC_PRODUCT.pro.priceLabel} priceNote="Por mês após o período gratuito" description="Tudo do Gratuito, com ferramentas para acompanhar entregas e recebimentos." items={PUBLIC_PRO_FEATURES} featured>
-          <a href={stripePaymentLinkUrl} className="public-btn-secondary min-h-12 w-full">Testar {PUBLIC_PRODUCT.pro.trialDays} dias grátis</a>
+          {isCompaniesLab() ? <p>Ambiente local · Pagamentos desativados</p> :
+            <a href={stripePaymentLinkUrl} className="public-btn-secondary min-h-12 w-full">Testar {PUBLIC_PRODUCT.pro.trialDays} dias grátis</a>}
         </Plan>
       </div>
 
       <section aria-labelledby="plan-details" className="mt-8 rounded-2xl border border-[var(--public-border)] bg-[var(--public-surface)] p-5 sm:p-7">
         <h2 id="plan-details" className="scroll-mt-24 text-xl font-semibold text-[var(--public-text)]">Detalhes do plano</h2>
         <p className="mt-2 text-sm leading-6 text-[var(--public-text-muted)]">No Gratuito, crie e restaure clientes, projetos e tarefas no espaço pessoal sem teto de registros ou cota de criação do plano. Limites técnicos por arquivo, lote e requisição continuam valendo.</p>
-        <p className="mt-2 text-sm leading-6 text-[var(--public-text-muted)]">O Pro do proprietário mantém uma empresa ativa, com até 10 pessoas no total. Convidados podem usar o Gratuito. Se o Pro terminar, os dados da empresa continuam disponíveis para consulta.</p>
+        <p className="mt-2 text-sm leading-6 text-[var(--public-text-muted)]">Com o Pro, compare meses, acompanhe o fluxo de caixa dos próximos 90 dias e prepare relatórios para seus clientes.</p>
       </section>
 
       <p className="mx-auto mt-8 max-w-3xl text-center text-sm leading-6 text-[var(--public-text-subtle)]">Os pagamentos são processados pela Stripe. O Vaqen não armazena dados completos de cartão e usa dados de cobrança somente para liberar e gerenciar a assinatura.</p>

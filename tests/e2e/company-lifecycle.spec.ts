@@ -4,7 +4,7 @@ test("projeto sem cliente, conclusão, reabertura e lixeira contextual", async (
   const email = process.env.E2E_LIFECYCLE_EMAIL
   const password = process.env.E2E_LIFECYCLE_PASSWORD
   const slug = process.env.E2E_LIFECYCLE_SLUG
-  test.skip(!email || !password || !slug || !baseURL || !["localhost", "127.0.0.1"].includes(new URL(baseURL).hostname), "Requer dados fictícios locais.")
+  test.skip(!email || !password || !slug || baseURL !== "http://127.0.0.1:4334" || process.env.E2E_COMPANIES_LAB !== "true", "Requer o laboratório local ativo.")
   test.setTimeout(240000)
   await page.addInitScript((theme) => localStorage.setItem("vaqen:theme", theme), isMobile ? "dark" : "light")
   const login = await page.request.post("/api/auth/sign-in/email", {

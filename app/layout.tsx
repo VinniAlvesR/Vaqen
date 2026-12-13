@@ -8,6 +8,7 @@ import AppShell from "@/components/AppShell";
 import { ConfirmProvider } from "@/components/ConfirmDialog";
 import { Analytics } from "@vercel/analytics/next";
 import { MobilePwa } from "@/components/MobilePwa";
+import { companiesEnabled } from "@/lib/companies-mode";
 
 export const metadata: Metadata = {
   title: "Vaqen",
@@ -49,7 +50,7 @@ export default function RootLayout({
       </head>
       <body className="bg-[var(--background)] text-[var(--foreground)] antialiased">
         <ConfirmProvider>
-          <Navbar />
+          <Navbar companiesEnabled={companiesEnabled()} />
           <NotificationCenter />
         <QuickCreate />
         <Suspense fallback={null}>

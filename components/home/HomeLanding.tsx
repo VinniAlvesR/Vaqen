@@ -6,7 +6,6 @@ import {
   ArrowRight,
   BarChart3,
   BriefcaseBusiness,
-  Building2,
   CalendarCheck2,
   CalendarDays,
   Check,
@@ -61,7 +60,7 @@ const outcomes = [
 ]
 
 const trustItems = [
-  { title: "Pessoal e equipe separados", description: "Seu trabalho pessoal fica separado dos projetos da empresa, que são acessíveis conforme as permissões.", icon: LockKeyhole },
+  { title: "Seu espaço é pessoal", description: "Os clientes, projetos e tarefas que você cadastra ficam vinculados à sua conta.", icon: LockKeyhole },
   { title: "Você inicia cada comunicação", description: "O Vaqen não envia cobranças automaticamente. A decisão continua com você.", icon: UserRoundCheck },
   { title: "Comece sem cartão", description: "Conheça o fluxo gratuito antes de decidir se o Pro faz sentido para a sua rotina.", icon: ShieldCheck },
   { title: "Saída sob seu controle", description: "Você pode exportar seus dados e solicitar a exclusão da conta quando precisar.", icon: PanelTop },
@@ -73,7 +72,7 @@ const faqs = [
   ["Já tenho clientes e tarefas em uma planilha. Preciso digitar tudo?", "Não. Exporte a planilha como CSV, escolha o tipo de registro e revise as linhas antes de importar."],
   ["Preciso cadastrar cartão?", "Não. A conta gratuita não pede cartão. Os detalhes aparecem antes de qualquer contratação do Pro."],
   ["O Vaqen substitui todas as ferramentas que eu uso?", "Não necessariamente. A proposta é dar um lugar central ao trabalho para reduzir a fragmentação. Você decide quais ferramentas ainda fazem sentido ao redor dele."],
-  ["Posso usar o Vaqen com minha equipe?", "Sim. Em Empresas, você pode convidar pessoas e organizar projetos compartilhados em um espaço separado do trabalho pessoal. O acesso depende das permissões."],
+  ["Como mostro o andamento ao cliente?", "No Pro, gere um relatório do projeto para o cliente, sem incluir observações internas ou custos."],
   ["O Vaqen envia cobranças aos meus clientes?", "Não automaticamente. Ele ajuda você a preparar e acompanhar cobranças, mas nenhuma mensagem é enviada sem a sua ação."],
   ["Posso mudar para o Pro depois?", `Sim. Você pode começar no Gratuito e conhecer o Pro quando precisar de visualizações salvas, histórico, relatórios e controle financeiro. O período de teste informado atualmente é de ${PUBLIC_PRODUCT.pro.trialDays} dias.`],
 ]
@@ -139,9 +138,9 @@ export default function HomeLanding() {
             {productViews.map((view, index) => { const Icon = view.icon; const selected = productView === view.id; return <button key={view.id} id={`product-tab-${view.id}`} type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} onKeyDown={(event) => handleTabKey(event, index)} aria-controls="product-preview-panel" onClick={() => chooseView(view.id)} className={`rounded-2xl border p-5 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--public-focus)] ${selected ? "border-[var(--public-brand-detail)] bg-[var(--public-brand-soft)]" : "border-[var(--public-border)] bg-[var(--public-background)] hover:bg-[var(--public-surface-muted)]"}`}><span className="flex items-center justify-between gap-3"><span className={`flex h-10 w-10 items-center justify-center rounded-xl ${selected ? "bg-[var(--public-brand)] text-white" : "bg-[var(--public-surface-muted)] text-[var(--public-text-muted)]"}`}><Icon size={19} aria-hidden="true" /></span>{selected ? <span className="text-xs font-semibold text-[var(--public-brand-detail)]">Em foco</span> : null}</span><strong className="mt-5 block text-lg">{view.title}</strong><span className="mt-2 block text-sm leading-6 text-[var(--public-text-muted)]">{view.description}</span></button> })}
           </div>
           <ProductPreview view={productView} />
-          <aside className="mt-6 flex items-start gap-4 rounded-2xl border border-[var(--public-border)] bg-[var(--public-background)] p-5 sm:p-6" aria-label="Empresas">
-            <Building2 size={22} className="mt-0.5 shrink-0 text-[var(--public-brand-detail)]" aria-hidden="true" />
-            <div><h3 className="font-semibold">Quando o projeto é da equipe</h3><p className="mt-2 text-sm leading-6 text-[var(--public-text-muted)]">Em Empresas, você mantém os projetos compartilhados separados do seu espaço pessoal. Convide a equipe e defina quem pode acessar cada projeto.</p></div>
+          <aside className="mt-6 flex items-start gap-4 rounded-2xl border border-[var(--public-border)] bg-[var(--public-background)] p-5 sm:p-6" aria-label="Histórico">
+            <Layers3 size={22} className="mt-0.5 shrink-0 text-[var(--public-brand-detail)]" aria-hidden="true" />
+            <div><h3 className="font-semibold">Terminou um projeto?</h3><p className="mt-2 text-sm leading-6 text-[var(--public-text-muted)]">Arquive o projeto para deixar na lista só o que está em andamento. Quando o cliente voltar, recupere o histórico sem começar do zero.</p></div>
           </aside>
         </div>
       </section>

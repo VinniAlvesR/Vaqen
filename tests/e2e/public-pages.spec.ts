@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { COMPANY_PRO_FEATURE, PUBLIC_FREE_FEATURES, PUBLIC_PRODUCT } from "../../lib/public-product"
+import { AUTOMATION_PRO_FEATURE, PUBLIC_FREE_FEATURES, PUBLIC_PRODUCT } from "../../lib/public-product"
 
 test("Home pública apresenta a proposta e o caminho de cadastro no PC", async ({ page, isMobile }) => {
   test.skip(isMobile, "A Home mobile mostra a entrada do app")
@@ -12,7 +12,8 @@ test("Home pública apresenta a proposta e o caminho de cadastro no PC", async (
   await expect(page.getByRole("link", { name: "Criar conta grátis" }).first()).toHaveAttribute("href", "/auth/signup")
   await expect(page.getByRole("link", { name: "Ver como funciona" })).toHaveAttribute("href", "#como-funciona")
   await expect(page.locator("header img").first()).toHaveAttribute("src", /vaqen-brand/)
-  await expect(page.getByText(COMPANY_PRO_FEATURE, { exact: true })).toBeVisible()
+  await expect(page.getByText(AUTOMATION_PRO_FEATURE, { exact: true })).toBeVisible()
+  await expect(page.getByText(/Em Empresas|Convide a equipe|minha equipe/)).toHaveCount(0)
 
   const demo = page.getByRole("region", { name: "Começar com um modelo" })
   await demo.getByLabel("Tipo de projeto").selectOption({ label: "Projeto interno" })
@@ -37,7 +38,8 @@ test("Pricing prioriza benefícios e explica as regras nos detalhes", async ({ p
   const pro = comparison.getByRole("region", { name: "Pro", exact: true })
 
   for (const feature of PUBLIC_FREE_FEATURES) await expect(free.getByText(feature, { exact: true })).toBeVisible()
-  await expect(pro.getByText(COMPANY_PRO_FEATURE, { exact: true })).toBeVisible()
+  await expect(pro.getByText(AUTOMATION_PRO_FEATURE, { exact: true })).toBeVisible()
+  await expect(page.getByText(/empresa ativa|convide até|Participe das empresas/)).toHaveCount(0)
   await expect(free.getByRole("link", { name: "Criar conta grátis" })).toHaveAttribute("href", "/auth/signup")
   await expect(pro.getByRole("link", { name: `Testar ${PUBLIC_PRODUCT.pro.trialDays} dias grátis` })).toHaveAttribute("href", /^https:\/\//)
   await expect(comparison.getByRole("table")).toHaveCount(0)

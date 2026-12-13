@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { enforceRateLimit } from "@/lib/rate-limit"
 import { postLoginPath } from "@/lib/account-settings"
+import { companiesEnabled } from "@/lib/companies-mode"
 
 const protectedRoutes = [
   "/dashboard",
@@ -36,6 +37,13 @@ function requestOriginIsAllowed(request: NextRequest) {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
+  if (!companiesEnabled() && (pathname === "/companies" || pathname.startsWith("/companies/"))) {
+    // Give old invite links a clean destination, without inheriting their token fragment.
+    if (pathname !== "/companies" || request.nextUrl.searchParams.has("inviteCompany") || request.nextUrl.searchParams.has("token")) {
+      return NextResponse.redirect(new URL("/companies#pausa", request.url))
+    }
+    return NextResponse.next()
+  }
   const isApi = pathname.startsWith("/api/")
   const skipsApiRateLimit = pathname.startsWith("/api/auth/")
     || pathname === "/api/billing/webhook"

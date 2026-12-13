@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { Fragment, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react"
 import { track } from "@vercel/analytics"
-import { COMPANY_PRO_FEATURE, PUBLIC_PRODUCT } from "@/lib/public-product"
+import { AUTOMATION_PRO_FEATURE, PUBLIC_PRODUCT } from "@/lib/public-product"
 import { useRouter, useSearchParams } from "next/navigation"
 import { authClient } from "@/lib/auth-client"
 import { useAuth } from "@/hooks/useAuth"
@@ -618,7 +618,7 @@ function SettingsAccount({ auth }: { auth: ReturnType<typeof useAuth> }) {
                 <label className="block text-sm font-medium">Nome da empresa (opcional)
                   <input value={companyName} onChange={(event) => setCompanyName(event.target.value)} className={inputClass} autoComplete="organization" maxLength={120} disabled={savedCompany === null || pending.account} />
                 </label>
-                <p className="text-sm text-[var(--muted)]">Fica apenas no seu perfil. Não cria uma organização na área Empresas.</p>
+                <p className="text-sm text-[var(--muted)]">Este nome fica apenas no seu perfil.</p>
                 <button disabled={savedCompany === null || pending.account || !profileDirty || !(name ?? user.name).trim()} className="vq-btn-primary">{pending.account ? "Salvando…" : "Salvar perfil"}</button>
               </form>
             </Section>
@@ -702,13 +702,13 @@ function SettingsAccount({ auth }: { auth: ReturnType<typeof useAuth> }) {
                   <h3 className="text-xl font-semibold">Aproveite seu Pro</h3>
                   <MobileDisclosure title="Recursos do Pro">
                     <p className="text-sm text-[var(--muted)]">Abra o Quadro em Trabalho, acompanhe seus recebimentos ou prepare um relatório de entrega.</p>
-                    <p className="text-sm text-[var(--muted)]">{COMPANY_PRO_FEATURE}</p>
+                    <p className="text-sm text-[var(--muted)]">{AUTOMATION_PRO_FEATURE}</p>
                   </MobileDisclosure>
                   <div className="vq-settings-billing-shortcuts flex flex-wrap gap-2">
                     <Link className="vq-btn-secondary" href="/work">Trabalho</Link>
                     <Link className="vq-btn-secondary" href="/reports">Relatórios</Link>
                     <Link className="vq-btn-secondary" href="/finance">Financeiro</Link>
-                    <Link className="vq-btn-secondary" href="/companies">Empresas</Link>
+                    <Link className="vq-btn-secondary" href="/dashboard">Dashboard</Link>
                   </div>
                 </div>
               ) : billing ? (
@@ -794,7 +794,7 @@ function ProOfferDetails() {
       <li>Organize entregas no Quadro.</li>
       <li>Edite tarefas em lote e salve seus filtros.</li>
       <li>Gere relatórios e acompanhe recebimentos.</li>
-      <li>Convide até 9 pessoas para a empresa.</li>
+      <li>Automatize tarefas recorrentes.</li>
     </ul>
   )
 
@@ -815,7 +815,7 @@ function ProOfferDetails() {
       <li><strong>Organize entregas no Quadro.</strong> Veja o andamento e mova tarefas entre etapas.</li>
       <li><strong>Atualize várias tarefas de uma vez.</strong> Mude situação, prioridade ou projeto em lote.</li>
       <li><strong>Salve as visualizações que mais usa.</strong> Volte aos seus filtros favoritos sem montar tudo de novo.</li>
-      <li>{COMPANY_PRO_FEATURE}</li>
+      <li>{AUTOMATION_PRO_FEATURE}</li>
     </ul>
     <p className="text-sm text-[var(--muted)]">Também inclui relatórios para compartilhar avanços e uma central para acompanhar recebimentos.</p>
   </>

@@ -1,13 +1,18 @@
 import { PrismaNeon } from "@prisma/adapter-neon"
+import { PrismaPg } from "@prisma/adapter-pg"
+import { isCompaniesLab } from "@/lib/companies-mode"
 import { PrismaClient } from "@/generated/prisma/client"
 import { getServerEnv } from "@/lib/env"
 
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient }
 
 function createPrismaClient() {
-  const adapter = new PrismaNeon({
-    connectionString: getServerEnv().DATABASE_URL,
-  })
+  const { DATABASE_URL: connectionString } = getServerEnv()
+  const lab = isCompaniesLab()
+  if (process.env.VAQEN_LOCAL_SANDBOX === "companies" && !lab && process.env.NODE_ENV === "development") {
+    throw new Error("Laboratório de Empresas inválido. Use pnpm dev:companies.")
+  }
+  const adapter = lab ? new PrismaPg({ connectionString }) : new PrismaNeon({ connectionString })
   return new PrismaClient({ adapter })
 }
 

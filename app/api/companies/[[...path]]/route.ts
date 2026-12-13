@@ -11,6 +11,7 @@ import { enforceAccountRateLimit } from "@/lib/rate-limit"
 import type { Prisma } from "@/generated/prisma/client"
 import { canManageCompany, canRemoveCompanyMember } from "@/lib/company-permissions"
 import { logSecurityEvent } from "@/lib/security-events"
+import { companiesDisabledResponse, companiesEnabled } from "@/lib/companies-mode"
 import { companyReadQuery, readCompanyDirectory, readCompanyHistory, readCompanyOverview, readCompanyPeople, readCompanyProject, readCompanyQueue, readCompanyRecord } from "@/lib/company-project-reads"
 import { CompanyError, clearCompanyProjectAccess, isProjectCommand, projectCommands, runProjectCommand } from "@/lib/company-project-writes"
 import { CompanyPlanError, companyAccess, companyCreateBlocked, companyOwnerPlanSelect, companySeatLimit, getCompanyOwnerPlan, lockCompanyOwners, ownerHasCompanyPro, requireCompanyEdits, transferCompanyAccess } from "@/lib/company-plan"
@@ -62,6 +63,7 @@ export async function GET(request: NextRequest, context: Context) {
   try {
     const user = await requireUser(request)
     if (!user) reject("Entre na sua conta.", 401)
+    if (!companiesEnabled()) return companiesDisabledResponse()
     const [slug, section, id, extra] = (await context.params).path ?? []
     if (slug === "received" && !section && !id && !extra) {
       const invites = await prisma.organizationInvite.findMany({
@@ -170,6 +172,7 @@ export async function POST(request: NextRequest, context: Context) {
   try {
     const user = await requireUser(request)
     if (!user) reject("Entre na sua conta.", 401)
+    if (!companiesEnabled()) return companiesDisabledResponse()
     const [slug, extra] = (await context.params).path ?? []
     if (extra) reject("Página não encontrada.", 404)
     const parsed = command.safeParse(await request.json().catch(() => null))

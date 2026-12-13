@@ -9,6 +9,7 @@ import { requireUser } from "@/services/auth"
 import { exportWork, importWork, listWorkTargets, listWorkTemplates, reuseInput, reuseWork, TransferError, transferInput, transferQuery } from "@/lib/work-transfer"
 import { hasProAccess } from "@/lib/plans"
 import { CompanyPlanError } from "@/lib/company-plan"
+import { companiesDisabledResponse, companiesEnabled } from "@/lib/companies-mode"
 import { getUserIdFromRequest } from "@/services/auth"
 
 const querySchema = z.object({
@@ -33,6 +34,9 @@ function dayBounds() {
 }
 
 export async function GET(request: NextRequest) {
+  if (request.nextUrl.searchParams.has("company") && !companiesEnabled()) {
+    return await requireUser(request) ? companiesDisabledResponse() : unauthorized()
+  }
   if (request.nextUrl.searchParams.get("transfer") === "targets") {
     const user = await requireUser(request)
     if (!user) return NextResponse.json({ error: "Entre na sua conta." }, { status: 401 })
@@ -173,6 +177,9 @@ export async function POST(request: NextRequest) {
   if (Buffer.byteLength(raw) > 1048576) return NextResponse.json({ error: "O lote deve ter até 1 MB." }, { status: 413 })
   let body: unknown
   try { body = JSON.parse(raw) } catch { return NextResponse.json({ error: "Lote inválido." }, { status: 400 }) }
+  // Only the top-level company selects a workspace. CSV rows can have a company field.
+  if (!companiesEnabled() && (request.nextUrl.searchParams.has("company") ||
+      (body && typeof body === "object" && "company" in body))) return companiesDisabledResponse()
   const input = transferInput.safeParse(body)
   const reuse = reuseInput.safeParse(body)
   if (!input.success && !reuse.success) return NextResponse.json({ error: "Confira os dados informados." }, { status: 400 })
