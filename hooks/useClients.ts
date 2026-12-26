@@ -56,7 +56,8 @@ export function useClients() {
   }, [])
 
   useEffect(() => {
-    loadClients()
+    const timer = window.setTimeout(() => void loadClients(), 0)
+    return () => window.clearTimeout(timer)
   }, [loadClients])
 
   return {

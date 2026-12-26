@@ -1,0 +1,23 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "official/v1": false,
+      "official/v2": false
+    }
+  },
+  "buildCommand": "pnpm security:preflight && pnpm build",
+  "crons": [
+    {
+      "path": "/api/notifications/cron",
+      "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/trash/cron",
+      "schedule": "30 9 * * *"
+    },
+    {
+      "path": "/api/finance/recurrences/cron",
+      "schedule": "0 8 1 * *"
+    }
+  ]
+}

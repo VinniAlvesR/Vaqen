@@ -1,9 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import type { LimitedResource } from "@/lib/plan-rules"
 
 const enabled = process.env.RUN_INTEGRATION_TESTS === "true"
 let prisma: Awaited<typeof import("@/lib/prisma")>["prisma"]
-let assertCanCreate: (userId: string, resource: LimitedResource) => Promise<void>
 const emails = [
   `isolation-a-${Date.now()}@example.test`,
   `isolation-b-${Date.now()}@example.test`,
@@ -14,7 +12,6 @@ const emails = [
 describe.skipIf(!enabled)("isolamento entre usuários no Postgres", () => {
   beforeAll(async () => {
     prisma = (await import("@/lib/prisma")).prisma
-    assertCanCreate = (await import("@/lib/plans")).assertCanCreate
   })
 
   afterAll(async () => {
@@ -27,48 +24,19 @@ describe.skipIf(!enabled)("isolamento entre usuários no Postgres", () => {
     expect(await prisma.client.count({ where: { userId: b.id } })).toBe(0)
   })
 
-  it("conta arquivados e ignora itens na lixeira nos três limites", async () => {
-    const user = await prisma.user.create({ data: { email: emails[2], name: "Limits" } })
-
-    const clients = await Promise.all(Array.from({ length: 5 }, (_, index) =>
-      prisma.client.create({
-        data: {
-          userId: user.id,
-          name: `Cliente ${index}`,
-          archivedAt: index === 0 ? new Date() : null,
-        },
-      })
-    ))
-    await expect(assertCanCreate(user.id, "client")).rejects.toMatchObject({ code: "PLAN_LIMIT_REACHED" })
-    await prisma.client.update({ where: { id: clients[1].id }, data: { deletedAt: new Date() } })
-    await expect(assertCanCreate(user.id, "client")).resolves.toBeUndefined()
-
-    const activeClient = clients[2]
-    const projects = await Promise.all(Array.from({ length: 10 }, (_, index) =>
-      prisma.project.create({
-        data: {
-          userId: user.id,
-          clientId: activeClient.id,
-          name: `Projeto ${index}`,
-          archivedAt: index === 0 ? new Date() : null,
-        },
-      })
-    ))
-    await expect(assertCanCreate(user.id, "project")).rejects.toMatchObject({ code: "PLAN_LIMIT_REACHED" })
-    await prisma.project.update({ where: { id: projects[1].id }, data: { deletedAt: new Date() } })
-    await expect(assertCanCreate(user.id, "project")).resolves.toBeUndefined()
-
-    const activeProject = projects[2]
-    const tasks = await prisma.task.createManyAndReturn({
-      data: Array.from({ length: 50 }, (_, index) => ({
-        userId: user.id,
-        projectId: activeProject.id,
-        title: `Tarefa ${index}`,
-      })),
-    })
-    await expect(assertCanCreate(user.id, "task")).rejects.toMatchObject({ code: "PLAN_LIMIT_REACHED" })
-    await prisma.task.update({ where: { id: tasks[0].id }, data: { deletedAt: new Date() } })
-    await expect(assertCanCreate(user.id, "task")).resolves.toBeUndefined()
+  it("importa, cria por modelo e restaura acima das antigas cotas", async () => {
+    const user = await prisma.user.create({ data: { email: emails[2], name: "Conta gratuita" } })
+    await prisma.client.createMany({ data: Array.from({ length: 10 }, (_, index) => ({ userId: user.id, name: "Cliente " + index })) })
+    const deleted = await prisma.client.create({ data: { userId: user.id, name: "Restaurar", deletedAt: new Date() } })
+    await prisma.planUsage.create({ data: { userId: user.id, resource: "client", periodKey: "2026-12-05", createdCount: 3 } })
+    const { importWork } = await import("@/lib/work-transfer")
+    const { createStarterProject } = await import("@/lib/starter-project")
+    const { restoreTrashItems } = await import("@/lib/trash")
+    expect(await importWork(user, { entity: "client", action: "import", key: "1c4241f0-3802-41c5-ac98-203fb0c5fb53", rows: [{ name: "Importado" }] })).toEqual({ created: 1 })
+    await createStarterProject(user.id, { model: "client-delivery", name: "Entrega", tasks: ["Confirmar"], key: "1c4241f0-3802-41c5-ac98-203fb0c5fb54" })
+    await restoreTrashItems(user.id, [{ type: "client", id: deleted.id }])
+    expect(await prisma.client.count({ where: { userId: user.id, deletedAt: null } })).toBe(12)
+    expect(await prisma.planUsage.findMany({ where: { userId: user.id }, select: { createdCount: true } })).toEqual([{ createdCount: 3 }])
   })
 
   it("remove dependências sem deixar registros órfãos", async () => {
@@ -98,5 +66,29 @@ describe.skipIf(!enabled)("isolamento entre usuários no Postgres", () => {
       subtasks: 0,
       comments: 0,
     })
+  })
+
+  it("isola despesas e histórico de cobrança por usuário", async () => {
+    const [owner, outsider] = await Promise.all([
+      prisma.user.create({ data: { email: `finance-owner-${Date.now()}@example.test`, name: "Finance Owner" } }),
+      prisma.user.create({ data: { email: `finance-outsider-${Date.now()}@example.test`, name: "Finance Outsider" } }),
+    ])
+    emails.push(owner.email, outsider.email)
+    const project = await prisma.project.create({ data: { userId: owner.id, name: "Projeto financeiro" } })
+    const payment = await prisma.projectPayment.create({ data: { userId: owner.id, projectId: project.id, description: "Parcela", amountCents: 100000, dueDate: new Date() } })
+    await Promise.all([
+      prisma.expense.create({ data: { userId: owner.id, projectId: project.id, description: "Custo", amountCents: 25000, dueDate: new Date() } }),
+      prisma.collectionContact.create({ data: { userId: owner.id, paymentId: payment.id, channel: "EMAIL", message: "Mensagem" } }),
+    ])
+    expect(await prisma.expense.count({ where: { userId: outsider.id } })).toBe(0)
+    expect(await prisma.collectionContact.count({ where: { userId: outsider.id } })).toBe(0)
+  })
+
+  it("impede ocorrências recorrentes duplicadas no mesmo mês", async () => {
+    const user = await prisma.user.create({ data: { email: `finance-recurring-${Date.now()}@example.test`, name: "Recurring" } })
+    emails.push(user.email)
+    const rule = await prisma.expenseRecurrence.create({ data: { userId: user.id, description: "Software", amountCents: 9900, dayOfMonth: 10, startsOn: new Date() } })
+    await prisma.expense.create({ data: { userId: user.id, recurrenceId: rule.id, periodKey: "2026-09", description: "Software", amountCents: 9900, dueDate: new Date() } })
+    await expect(prisma.expense.create({ data: { userId: user.id, recurrenceId: rule.id, periodKey: "2026-09", description: "Software", amountCents: 9900, dueDate: new Date() } })).rejects.toBeTruthy()
   })
 })

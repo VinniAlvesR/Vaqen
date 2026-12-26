@@ -236,6 +236,33 @@ pnpm dev
 
 Acesse [http://localhost:3000](http://localhost:3000).
 
+### Empresas: laboratório local
+
+Empresas fica pausada em produção, nas prévias e no desenvolvimento normal, inclusive
+para proprietários e assinantes Pro. Convites antigos levam a um aviso; as APIs de
+Empresas e as transferências empresariais ficam bloqueadas. A pausa não migra nem
+remove dados. O cron da lixeira continua excluindo itens após 30 dias.
+
+Pare o servidor de desenvolvimento normal antes de iniciar o laboratório:
+
+1. Execute `pnpm dev:companies`. O comando inicia um PostgreSQL exclusivo em
+   `127.0.0.1:57946`, aplica as migrations nele e prepara uma empresa fictícia.
+2. Abra http://127.0.0.1:4334 e entre como `ana@example.test` (proprietária Pro),
+   `bia@example.test` (administradora) ou `caio@example.test` (membro).
+   Senha apenas para essas contas locais: `Vaqen-local-2026!`.
+3. Acesse `/companies/estudio-lab/clients`. Encerre o servidor com Ctrl+C.
+
+O banco e as chaves locais persistem em `~/.vaqen/companies-lab`, fora do repositório.
+Use apenas dados fictícios. Não exponha as portas por túnel. O laboratório não usa
+o Neon do aplicativo, Google, envio de emails, push ou pagamentos reais.
+Não é necessário alterar o arquivo `.env`. Uma flag sozinha não libera Empresas na Vercel.
+
+Para testar a pausa com as mesmas contas, use `pnpm dev:companies --personal`.
+Para rodar a integração, pare o laboratório e use `pnpm dev:companies --integration`.
+Para o Playwright, com o servidor escolhido rodando, defina `PLAYWRIGHT_BASE_URL=http://127.0.0.1:4334`
+e `E2E_COMPANIES_LAB=true` (ou `false` para `--personal`) e execute
+`pnpm exec playwright test tests/e2e/companies-mode.spec.ts --workers=1`.
+
 ### Validação
 
 ```bash

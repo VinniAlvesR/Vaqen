@@ -16,7 +16,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const title = String((await request.json()).title ?? "").trim()
   if (!title) return NextResponse.json({ error: "Informe a subtarefa" }, { status: 400 })
   if (!await ownedTask(taskId, userId)) return NextResponse.json({ error: "Tarefa não encontrada" }, { status: 404 })
-  const subtask = await prisma.subtask.create({ data: { taskId, title } })
+  const last = await prisma.subtask.aggregate({ where: { taskId }, _max: { position: true } })
+  const subtask = await prisma.subtask.create({ data: { taskId, title, position: (last._max.position ?? 0) + 1000 } })
   await logActivity(userId, "task", taskId, "subtask_added", `Subtarefa adicionada: ${title}`)
   return NextResponse.json(subtask, { status: 201 })
 }
@@ -25,7 +26,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   const userId = await getUserIdFromRequest(request)
   if (!userId) return unauthorized()
   const taskId = (await params).id
-  const { subtaskId, title, status } = await request.json()
+  const { subtaskId, title, status, orderedIds } = await request.json()
+  if (Array.isArray(orderedIds)) {
+    if (!await ownedTask(taskId, userId) || orderedIds.length > 200 || orderedIds.some((id) => typeof id !== "string")) return NextResponse.json({ error: "Ordem inválida" }, { status: 400 })
+    const owned = await prisma.subtask.count({ where: { taskId, id: { in: orderedIds } } })
+    if (owned !== orderedIds.length) return NextResponse.json({ error: "Subtarefa não encontrada" }, { status: 404 })
+    await prisma.$transaction(orderedIds.map((id, index) => prisma.subtask.update({ where: { id }, data: { position: (index + 1) * 1000 } })))
+    return NextResponse.json({ success: true })
+  }
   if (!await ownedTask(taskId, userId)) return NextResponse.json({ error: "Tarefa não encontrada" }, { status: 404 })
   const current = await prisma.subtask.findFirst({ where: { id: subtaskId, taskId } })
   if (!current) return NextResponse.json({ error: "Subtarefa não encontrada" }, { status: 404 })
