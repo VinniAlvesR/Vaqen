@@ -60,7 +60,7 @@ const nextConfig: NextConfig = {
     root: __dirname,
   },
   outputFileTracingIncludes: {
-    "/api/reports": ["./node_modules/@fontsource/noto-sans/files/*.woff"],
+    "/api/reports": ["./node_modules/@fontsource/noto-sans/files/*.woff", "./public/vaqen-wordmark-gradient.png"],
   },
   async headers() {
     return [

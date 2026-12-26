@@ -1,6 +1,7 @@
 import { Resend } from "resend"
 import nodemailer from "nodemailer"
 import { getServerEnv, ServerEnv } from "@/lib/env"
+import { brandImages, wordmarkRatio } from "@/lib/brand"
 
 type AuthEmail = {
   to: string
@@ -19,6 +20,7 @@ type SystemEmail = {
 }
 
 export async function sendAuthEmail(email: AuthEmail) {
+  const logoUrl = new URL(brandImages.gradient, getServerEnv().BETTER_AUTH_URL)
   const plainText = `${email.heading}\n\n${email.message}\n\n${email.actionLabel}: ${email.actionUrl}\n\nSe você não solicitou esta ação, ignore esta mensagem.`
 
   await sendEmail({
@@ -35,7 +37,7 @@ export async function sendAuthEmail(email: AuthEmail) {
         </head>
         <body style="margin:0;background:#f8fafc;padding:24px;font-family:Arial,Helvetica,sans-serif;color:#0f172a">
           <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;padding:28px">
-            <p style="margin:0 0 18px;color:#4f46e5;font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase">Vaqen</p>
+            <img src="${escapeHtml(logoUrl.href)}" width="114" height="${114 / wordmarkRatio}" alt="Vaqen" style="display:block;margin:0 0 18px;border:0;color:#5038c8;font-weight:700" />
             <h1 style="margin:0 0 12px;font-size:24px;line-height:1.25;color:#0f172a">${escapeHtml(email.heading)}</h1>
             <p style="margin:0 0 22px;font-size:15px;line-height:1.6;color:#334155">${escapeHtml(email.message)}</p>
             <a href="${escapeHtml(email.actionUrl)}" style="display:inline-block;padding:12px 18px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:999px;font-size:14px;font-weight:700">

@@ -6,6 +6,7 @@ import { flushSync } from "react-dom"
 import { ArrowLeft, Mail } from "lucide-react"
 import { track } from "@vercel/analytics"
 import { useMobileViewport } from "@/components/MobileSheet"
+import VaqenLogo from "@/components/VaqenLogo"
 import { loginCallback, usePublicLogin } from "@/hooks/usePublicLogin"
 
 function WelcomeFrame({ expanded, children }: { expanded?: boolean; children: React.ReactNode }) {
@@ -13,7 +14,9 @@ function WelcomeFrame({ expanded, children }: { expanded?: boolean; children: Re
     <div className="vq-mobile-welcome-art" aria-hidden="true" />
     <div className="vq-mobile-welcome-foreground">
       <div className="vq-mobile-welcome-content">
-        <div className="vq-mobile-welcome-brand"><span aria-hidden="true" />Vaqen</div>
+        <div className="vq-mobile-welcome-brand">
+          <VaqenLogo variant="white" width={152} eager />
+        </div>
         {children}
       </div>
     </div>

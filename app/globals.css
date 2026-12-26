@@ -441,14 +441,8 @@ textarea {
   }
   .vq-mobile-welcome-brand {
     display: flex;
-    align-items: center;
     justify-content: center;
-    gap: .375rem;
-    font-size: 1.375rem;
-    font-weight: 750;
-    letter-spacing: -.03em;
   }
-  .vq-mobile-welcome-brand > span { width: 1.875rem; height: 1.875rem; background: url("/vaqen-brand.png") center / contain no-repeat; }
   .vq-mobile-welcome-heading { margin-block: .5rem .875rem; text-align: center; }
   .vq-mobile-welcome-heading > h1 { margin: 0; font-size: 1.4375rem; line-height: 1.2; font-weight: 700; letter-spacing: -.025em; }
   .vq-mobile-welcome-heading > p { margin: .375rem 0 0; color: var(--public-text-muted); font-size: .875rem; line-height: 1.4; }

@@ -1,6 +1,8 @@
 import path from "node:path"
+import { readFile } from "node:fs/promises"
 import React from "react"
-import { Document, Font, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer"
+import { Document, Font, Image as PdfImage, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer"
+import { brandImages, wordmarkRatio } from "@/lib/brand"
 import { formatCell } from "@/lib/report-export"
 import type { ReportResponse } from "@/types/reports"
 
@@ -20,7 +22,7 @@ function registerFonts() {
 
 const styles = StyleSheet.create({
   page: { paddingTop: 42, paddingHorizontal: 34, paddingBottom: 46, fontFamily: "Noto Sans", fontSize: 8, color: "#20242c" },
-  brand: { fontSize: 16, fontWeight: 700, color: "#4f46e5" },
+  brand: { width: 76, height: 76 / wordmarkRatio },
   header: { borderBottomWidth: 1, borderBottomColor: "#dfe2e8", paddingBottom: 12, marginBottom: 16 },
   title: { marginTop: 12, fontSize: 18, fontWeight: 700, color: "#111318" },
   meta: { marginTop: 4, color: "#626978", lineHeight: 1.5 },
@@ -40,13 +42,13 @@ const styles = StyleSheet.create({
   footer: { position: "absolute", left: 34, right: 34, bottom: 20, flexDirection: "row", justifyContent: "space-between", color: "#7b8290", fontSize: 7 },
 })
 
-function ReportDocument({ report }: { report: ReportResponse }) {
+function ReportDocument({ report, logo }: { report: ReportResponse; logo: Buffer }) {
   const shownColumns = report.columns.slice(0, 9)
   return (
     <Document title={report.meta.title} author={report.meta.generatedBy} creator="Vaqen">
       <Page size="A4" orientation={shownColumns.length > 6 ? "landscape" : "portrait"} style={styles.page} wrap>
         <View style={styles.header} fixed>
-          <Text style={styles.brand}>Vaqen</Text>
+          <PdfImage style={styles.brand} src={{ data: logo, format: "png" }} />
           <Text style={styles.title}>{report.meta.title}</Text>
           <Text style={styles.meta}>
             {report.meta.generatedBy} · {formatCell(report.meta.period.from, "date")} a {formatCell(report.meta.period.to, "date")} · {report.meta.audience === "client" ? "Para cliente" : "Uso interno"}
@@ -74,5 +76,6 @@ function ReportDocument({ report }: { report: ReportResponse }) {
 
 export async function reportToPdf(report: ReportResponse) {
   registerFonts()
-  return renderToBuffer(<ReportDocument report={report} />)
+  const logo = await readFile(path.join(process.cwd(), "public", brandImages.gradient))
+  return renderToBuffer(<ReportDocument report={report} logo={logo} />)
 }

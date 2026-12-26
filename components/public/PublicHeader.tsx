@@ -1,6 +1,6 @@
 "use client"
 
-import Image from "next/image"
+import VaqenLogo from "@/components/VaqenLogo"
 import Link from "next/link"
 import { Menu, X } from "lucide-react"
 import { usePathname } from "next/navigation"
@@ -38,9 +38,8 @@ export default function PublicHeader() {
   return (
     <header className="sticky top-0 z-50 border-b border-[var(--public-border)] bg-[rgb(8_10_18/0.9)] backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-7xl items-center gap-5 px-4 sm:px-6 lg:px-8">
-        <Link href="/" className="flex shrink-0 items-center gap-2.5 font-semibold tracking-tight text-[var(--public-text)]" aria-label="Vaqen, página inicial">
-          <Image src="/vaqen-brand.png" alt="" width={34} height={34} priority className="rounded-xl" />
-          <span>Vaqen</span>
+        <Link href="/" className="flex min-h-11 shrink-0 items-center" aria-label="Vaqen, página inicial">
+          <VaqenLogo variant="white" decorative eager />
         </Link>
         <nav className="ml-auto hidden items-center gap-6 text-sm font-medium text-[var(--public-text-muted)] lg:flex" aria-label="Navegação principal">
           {navigation.map((item) => <Link key={item.href} href={item.href} className="transition hover:text-[var(--public-brand-detail)]">{item.label}</Link>)}

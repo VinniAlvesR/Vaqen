@@ -11,7 +11,11 @@ test("Home pública apresenta a proposta e o caminho de cadastro no PC", async (
   await expect(page.getByRole("heading", { name: "Três formas de começar" })).toBeVisible()
   await expect(page.getByRole("link", { name: "Criar conta grátis" }).first()).toHaveAttribute("href", "/auth/signup")
   await expect(page.getByRole("link", { name: "Ver como funciona" })).toHaveAttribute("href", "#como-funciona")
-  await expect(page.locator("header img").first()).toHaveAttribute("src", /vaqen-brand/)
+  for (const area of ["header", "footer"]) {
+    const logo = page.locator(`${area} a[href="/"]`).first()
+    await expect(logo).toHaveText("")
+    await expect(logo.locator("img")).toHaveAttribute("src", /vaqen-wordmark-white/)
+  }
   await expect(page.getByText(AUTOMATION_PRO_FEATURE, { exact: true })).toBeVisible()
   await expect(page.getByText(/Em Empresas|Convide a equipe|minha equipe/)).toHaveCount(0)
 
@@ -49,7 +53,7 @@ test("Pricing prioriza benefícios e explica as regras nos detalhes", async ({ p
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
 })
 
-test("navegação autenticada mantém Vaqen sem o ícone", async ({ page, isMobile }) => {
+test("navegação autenticada exibe uma única marca integrada, conforme o tema", async ({ page, isMobile }) => {
   const email = process.env.E2E_SETTINGS_EMAIL
   const password = process.env.E2E_SETTINGS_PASSWORD
   test.skip(!email || !password, "Configure uma conta de homologação.")
@@ -60,7 +64,13 @@ test("navegação autenticada mantém Vaqen sem o ícone", async ({ page, isMobi
   await expect(page).toHaveURL(/\/work/)
   const chrome = isMobile ? page.locator("header.md\\:hidden").first() : page.locator(".vaqen-desktop-sidebar")
   await expect(chrome.getByRole("link", { name: /Vaqen/ }).first()).toHaveAttribute("href", "/today")
-  await expect(chrome.locator("img[src*='vaqen-icon']")).toHaveCount(0)
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(t => document.documentElement.classList.toggle("dark", t === "dark"), theme)
+    const logo = chrome.locator('a[href="/today"] img:visible')
+    await expect(logo).toHaveCount(1)
+    await expect(logo).toHaveAttribute("src", theme === "dark" ? /vaqen-wordmark-white/ : /vaqen-wordmark-gradient/)
+    await expect.poll(() => logo.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  }
   if (isMobile) {
     await page.getByRole("button", { name: "Abrir mais opções" }).click()
     const menu = page.getByRole("dialog", { name: "Mais", exact: true })

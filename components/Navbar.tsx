@@ -3,6 +3,7 @@
 import { mobileNavigation } from "@/lib/mobile-navigation"
 import CompanySwitcher, { SidebarWorkspaces } from "@/components/CompanySwitcher"
 import MobileHeader from "@/components/MobileHeader"
+import VaqenLogo from "@/components/VaqenLogo"
 import { companySections, companySlugFromPath } from "@/lib/company-navigation"
 import { supportHref, supportReturnHref, type SupportTopic } from "@/lib/support-navigation"
 
@@ -213,7 +214,9 @@ export default function Navbar({ companiesEnabled }: { companiesEnabled: boolean
   return (
     <>
       <MobileHeader>
-        <Link href={companySlug ? `/companies/${companySlug}/overview` : "/today"} className="vq-mobile-wordmark">Vaqen</Link>
+        <Link href={companySlug ? `/companies/${companySlug}/overview` : "/today"} className="vq-mobile-wordmark shrink-0">
+          <VaqenLogo width={76} />
+        </Link>
         {companiesEnabled && <div className="ml-auto min-w-0 max-w-64 flex-1"><CompanySwitcher userId={user?.id} /></div>}
       </MobileHeader>
 
@@ -290,7 +293,7 @@ export default function Navbar({ companiesEnabled }: { companiesEnabled: boolean
             <header className="flex shrink-0 items-center justify-between gap-3 px-4 py-3">
               <Link href="/today" className="min-w-0">
                 <div className="min-w-0">
-                  <p className="whitespace-nowrap text-base font-semibold tracking-tight text-[var(--foreground)]">Vaqen</p>
+                  <VaqenLogo width={95} />
                   <p className="vq-muted hidden truncate text-xs md:mt-0.5 md:block">Gestão de trabalho</p>
                 </div>
               </Link>

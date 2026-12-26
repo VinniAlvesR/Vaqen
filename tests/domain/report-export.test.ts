@@ -35,9 +35,10 @@ describe("exportação CSV de relatórios", () => {
     expect(reportToCsv(report)).toContain("'=CMD()")
   })
 
-  it("gera um PDF válido com fonte Unicode", async () => {
+  it("gera um PDF com fonte Unicode e a marca incorporada no cabeçalho", async () => {
     const pdf = await reportToPdf(report)
     expect(pdf.subarray(0, 4).toString()).toBe("%PDF")
+    expect(pdf.toString("latin1")).toContain("/Subtype /Image")
     expect(pdf.byteLength).toBeGreaterThan(1_000)
   })
 })
